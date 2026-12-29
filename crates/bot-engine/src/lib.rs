@@ -1,0 +1,20 @@
+pub mod command_handler;
+pub mod drift_monitor;
+pub mod engine_core;
+pub mod health_monitor;
+pub mod market_state;
+pub mod notifier;
+pub mod order_coordinator;
+pub mod reconciler;
+pub mod risk_monitor;
+pub mod strategy_scanner;
+
+pub use drift_monitor::{DriftBaseline, DriftState, PerformanceDriftMonitor};
+pub use engine_core::{canonical_json_bytes, verify_profile_signature, TradingEngine};
+pub use health_monitor::HealthMonitor;
+pub use market_state::MarketState;
+pub use notifier::AlertNotifier;
+pub use order_coordinator::OrderCoordinator;
+pub use reconciler::PositionReconciler;
+pub use risk_monitor::RiskMonitor;
+pub use strategy_scanner::StrategyScanner;

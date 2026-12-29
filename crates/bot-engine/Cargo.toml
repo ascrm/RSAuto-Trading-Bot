@@ -1,0 +1,31 @@
+[package]
+name = "bot-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bot-domain.workspace = true
+bot-core.workspace = true
+bot-bus.workspace = true
+bot-storage.workspace = true
+bot-exchange.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
+reqwest.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+dashmap.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+url.workspace = true

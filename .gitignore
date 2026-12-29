@@ -1,0 +1,7 @@
+/target
+/data/trading.db*
+/data/logs/
+/data/.profile_hmac.key
+.env
+frontend/node_modules
+frontend/dist

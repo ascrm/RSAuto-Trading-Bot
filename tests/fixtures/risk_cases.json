@@ -1,0 +1,304 @@
+{
+  "sizing": [
+    {
+      "input": {
+        "equity": "500",
+        "entry": "3000",
+        "stopLoss": "2940",
+        "avail": "500",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": true,
+      "notional": "400",
+      "margin": "133.33333333333334",
+      "reason": "\u98ce\u63a7\u4e0e\u4ee5\u635f\u5b9a\u4ed3\u901a\u8fc7"
+    },
+    {
+      "input": {
+        "equity": "500",
+        "entry": "3000",
+        "stopLoss": "2850",
+        "avail": "500",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": true,
+      "notional": "192.30769230769232",
+      "margin": "64.1025641025641",
+      "reason": "\u98ce\u63a7\u4e0e\u4ee5\u635f\u5b9a\u4ed3\u901a\u8fc7"
+    },
+    {
+      "input": {
+        "equity": "500",
+        "entry": "3000",
+        "stopLoss": "2980",
+        "avail": "100",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": true,
+      "notional": "299.2511233150275",
+      "margin": "99.75037443834249",
+      "reason": "\u98ce\u63a7\u4e0e\u4ee5\u635f\u5b9a\u4ed3\u901a\u8fc7"
+    },
+    {
+      "input": {
+        "equity": "500",
+        "entry": "3000",
+        "stopLoss": "2980",
+        "avail": "2",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": false,
+      "notional": "0",
+      "margin": "0",
+      "reason": "\u8ba1\u7b97\u540d\u4e49\u4ed3\u4f4d 5.99 USDT \u4f4e\u4e8e\u6700\u5c0f\u9650\u5236 10 USDT"
+    },
+    {
+      "input": {
+        "equity": "1000",
+        "entry": "100",
+        "stopLoss": "104",
+        "avail": "800",
+        "leverage": 5,
+        "riskPct": 1.5,
+        "ratio": 1.2,
+        "feeRate": 0.0005
+      },
+      "ok": true,
+      "notional": "357.14285714285717",
+      "margin": "71.42857142857143",
+      "reason": "\u98ce\u63a7\u4e0e\u4ee5\u635f\u5b9a\u4ed3\u901a\u8fc7"
+    },
+    {
+      "input": {
+        "equity": "500",
+        "entry": "3000",
+        "stopLoss": "3000",
+        "avail": "500",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": false,
+      "notional": "0",
+      "margin": "0",
+      "reason": "\u6b62\u635f\u4ef7\u4e0d\u80fd\u7b49\u4e8e\u5165\u573a\u4ef7"
+    },
+    {
+      "input": {
+        "equity": "0",
+        "entry": "3000",
+        "stopLoss": "2900",
+        "avail": "0",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0005
+      },
+      "ok": false,
+      "notional": "0",
+      "margin": "0",
+      "reason": "\u51c0\u503c\u4e0e\u4ef7\u683c\u5fc5\u987b\u5927\u4e8e 0"
+    },
+    {
+      "input": {
+        "equity": "1500",
+        "entry": "65000",
+        "stopLoss": "63000",
+        "avail": "1500",
+        "leverage": 3,
+        "riskPct": 2.0,
+        "ratio": 0.8,
+        "feeRate": 0.0004
+      },
+      "ok": true,
+      "notional": "915.4929577464789",
+      "margin": "305.1643192488263",
+      "reason": "\u98ce\u63a7\u4e0e\u4ee5\u635f\u5b9a\u4ed3\u901a\u8fc7"
+    }
+  ],
+  "funding": [
+    {
+      "side": "LONG",
+      "fundingRate": -0.005,
+      "nextFundingMs": 1000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": true,
+      "reason": "\u8d44\u91d1\u8d39\u7387\u68c0\u67e5\u901a\u8fc7"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": -0.0021,
+      "nextFundingMs": 10000000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": false,
+      "reason": "\u9884\u6d4b\u8d44\u91d1\u8d39\u7387 -0.2100%<-0.20%\uff0c\u7981\u6b62\u505a\u7a7a"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": -0.002,
+      "nextFundingMs": 10000000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": true,
+      "reason": "\u8d44\u91d1\u8d39\u7387\u68c0\u67e5\u901a\u8fc7"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": -0.0015,
+      "nextFundingMs": 1800000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": false,
+      "reason": "\u9884\u6d4b\u8d44\u91d1\u8d39\u7387 -0.1500%<-0.10% \u4e14\u8ddd\u7ed3\u7b97\u4e0d\u8db3 60 \u5206\u949f\uff0c\u62e6\u622a\u505a\u7a7a"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": -0.0015,
+      "nextFundingMs": 3600000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": true,
+      "reason": "\u8d44\u91d1\u8d39\u7387\u68c0\u67e5\u901a\u8fc7"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": -0.0005,
+      "nextFundingMs": 100000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": true,
+      "reason": "\u8d44\u91d1\u8d39\u7387\u68c0\u67e5\u901a\u8fc7"
+    },
+    {
+      "side": "SHORT",
+      "fundingRate": null,
+      "nextFundingMs": 100000,
+      "nowMs": 0,
+      "extremeNegativeRate": -0.002,
+      "ok": true,
+      "reason": "\u8d44\u91d1\u8d39\u7387\u68c0\u67e5\u901a\u8fc7"
+    }
+  ],
+  "drawdown": [
+    {
+      "equity": "480",
+      "state": {
+        "peak_equity": "500",
+        "daily_start_equity": "500",
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false
+      },
+      "utcDate": "2026-12-01",
+      "output": {
+        "peak_equity": 500.0,
+        "daily_start_equity": 500.0,
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false,
+        "daily_loss_pct": 4.0,
+        "drawdown_pct": 4.0,
+        "daily_breaker_active": false,
+        "halt_reason": "",
+        "kill_switch_triggered": false
+      }
+    },
+    {
+      "equity": "469",
+      "state": {
+        "peak_equity": "500",
+        "daily_start_equity": "500",
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false
+      },
+      "utcDate": "2026-12-01",
+      "output": {
+        "peak_equity": 500.0,
+        "daily_start_equity": 500.0,
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false,
+        "daily_loss_pct": 6.2,
+        "drawdown_pct": 6.2,
+        "daily_breaker_active": true,
+        "halt_reason": "",
+        "kill_switch_triggered": false
+      }
+    },
+    {
+      "equity": "399",
+      "state": {
+        "peak_equity": "500",
+        "daily_start_equity": "450",
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false
+      },
+      "utcDate": "2026-12-01",
+      "output": {
+        "peak_equity": 500.0,
+        "daily_start_equity": 450.0,
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false,
+        "daily_loss_pct": 11.333333333333334,
+        "drawdown_pct": 20.2,
+        "daily_breaker_active": true,
+        "halt_reason": "",
+        "kill_switch_triggered": true
+      }
+    },
+    {
+      "equity": "399",
+      "state": {
+        "peak_equity": "500",
+        "daily_start_equity": "450",
+        "daily_utc_date": "2026-12-01",
+        "system_halted": true
+      },
+      "utcDate": "2026-12-01",
+      "output": {
+        "peak_equity": 500.0,
+        "daily_start_equity": 450.0,
+        "daily_utc_date": "2026-12-01",
+        "system_halted": true,
+        "daily_loss_pct": 11.333333333333334,
+        "drawdown_pct": 20.2,
+        "daily_breaker_active": true,
+        "halt_reason": "",
+        "kill_switch_triggered": false
+      }
+    },
+    {
+      "equity": "520",
+      "state": {
+        "peak_equity": "500",
+        "daily_start_equity": "450",
+        "daily_utc_date": "2026-11-30",
+        "system_halted": false
+      },
+      "utcDate": "2026-12-01",
+      "output": {
+        "peak_equity": 520.0,
+        "daily_start_equity": 520.0,
+        "daily_utc_date": "2026-12-01",
+        "system_halted": false,
+        "daily_loss_pct": 0.0,
+        "drawdown_pct": 0.0,
+        "daily_breaker_active": false,
+        "halt_reason": "",
+        "kill_switch_triggered": false
+      }
+    }
+  ]
+}

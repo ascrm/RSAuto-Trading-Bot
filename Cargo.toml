@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bot-domain",
+    "crates/bot-core",
+    "crates/bot-storage",
+    "crates/bot-bus",
+    "crates/bot-exchange",
+    "crates/bot-engine",
+    "crates/bot-optimizer",
+    "crates/bot-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+bot-domain = { path = "crates/bot-domain" }
+bot-core = { path = "crates/bot-core" }
+bot-storage = { path = "crates/bot-storage" }
+bot-bus = { path = "crates/bot-bus" }
+bot-exchange = { path = "crates/bot-exchange" }
+bot-engine = { path = "crates/bot-engine" }
+bot-optimizer = { path = "crates/bot-optimizer" }
+
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+rayon = "1.10"
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust_decimal = { version = "1.36", features = ["serde", "serde-with-str", "maths"] }
+rust_decimal_macros = "1.36"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
+arrow = "53"
+parquet = { version = "53", features = ["arrow"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+csv = "1"
+fs2 = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks", "charset"] }
+tokio-tungstenite = { version = "0.26", features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
+tokio-socks = "0.5"
+futures-util = "0.3"
+url = "2"
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+rand_chacha = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+dashmap = "6"
+dotenvy = "0.15"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+tracing-appender = "0.2"
+async-trait = "0.1"
+bytes = "1"
+tokio-stream = "0.1"

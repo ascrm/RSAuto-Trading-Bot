@@ -246,6 +246,48 @@ export interface SearchSpaceRange {
 
 export type SearchSpaceOverride = Record<string, SearchSpaceRange>;
 
+export interface SessionRiskOverride {
+  riskPerTradePct?: number;
+  maxConcurrentPositions?: number;
+}
+
+export interface S1FixedParamsOverride {
+  dc_exit_period?: number;
+  max_stretch_atr?: number;
+  breakeven_r?: number;
+  vol_multiplier?: number;
+}
+
+export interface SessionOverrideDiffItem {
+  param: string;
+  label: string;
+  group: "risk" | "strategy" | string;
+  defaultVal: number;
+  value: number;
+  unit?: string;
+}
+
+export interface SessionOverrideSpec {
+  group: "risk" | "strategy" | string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  isInt: boolean;
+  default?: number;
+  allowedZero?: boolean;
+  nonzeroMin?: number;
+}
+
+export interface ProfileRecommendedRisk {
+  riskPerTradePct?: number;
+  maxConcurrentPositions?: number;
+  leverage?: number;
+  maxNotionalEquityRatio?: number;
+  maxDrawdownPct?: number;
+}
+
 export interface SearchSpaceParamSpec {
   label: string;
   isInt: boolean;
@@ -288,6 +330,8 @@ export interface OptimizerMetaResponse {
   strategy: string;
   supportedTimeframes?: string[];
   tunableParamSpecs: Record<string, SearchSpaceParamSpec>;
+  sessionOverrideSpecs?: Record<string, SessionOverrideSpec>;
+  promotionGateRules?: Record<string, number>;
   lockedRiskInvariants: Record<string, string | number>;
   optimizerCapabilities?: OptimizerCapabilities;
   strategiesEnabled?: Record<string, boolean>;
@@ -295,6 +339,7 @@ export interface OptimizerMetaResponse {
   activeS1ProfileId: string;
   activeS1ProfileStatus: string;
   activeS1Params: Record<string, number>;
+  defaultS1Params?: Record<string, number>;
   defaultPool: string[];
 }
 
@@ -347,6 +392,8 @@ export interface CreateOptimizerSessionRequest {
   enableShort: boolean;
   initialUsdt: number;
   searchSpaceOverride?: SearchSpaceOverride;
+  riskOverride?: SessionRiskOverride;
+  fixedParamsOverride?: S1FixedParamsOverride;
   threadId?: string | null;
 }
 
@@ -380,6 +427,7 @@ export interface StrategyProfile {
     oosMaxDrawdownPct: number;
     assumedSlippageRate: number;
   };
+  recommendedRisk?: ProfileRecommendedRisk;
   holdoutSummary?: {
     metrics: Partial<OptimizerMetrics>;
     stress: Partial<OptimizerStress>;

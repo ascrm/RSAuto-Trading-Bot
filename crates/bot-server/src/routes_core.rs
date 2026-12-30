@@ -530,6 +530,18 @@ pub async fn get_backtest_detail(
     Ok(Json(run))
 }
 
+// DELETE /api/v1/backtest/history/{run_id}
+pub async fn delete_backtest_run(
+    State(state): State<AppState>,
+    Path(run_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let deleted = state.repo.delete_backtest_run(&run_id).await?;
+    if !deleted {
+        return Err(AppError::not_found("RUN_NOT_FOUND", "回测记录不存在"));
+    }
+    Ok(Json(json!({"deleted": true, "runId": run_id})))
+}
+
 // 19. GET /api/v1/records/summary (P1-07: only overlay live snap when snap.mode == eff_mode)
 pub async fn get_records_summary(
     State(state): State<AppState>,

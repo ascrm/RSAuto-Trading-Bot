@@ -6,22 +6,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HelpTip, Tooltip } from "@/components/ui/tooltip";
 import { useWatchlistStore } from "@/stores/useWatchlistStore";
 import { cn } from "@/utils/cn";
-import { formatVolume } from "@/utils/format";
+import { formatVolume, normalizeBinanceSymbol } from "@/utils/format";
 
 export function FuturesPoolPicker({
   value,
   onChange,
-  defaultPool,
 }: {
   value: string[];
   onChange: (symbols: string[]) => void;
-  defaultPool?: string[];
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const watchlistItems = useWatchlistStore((s) => s.items);
+  const watchlistGroups = useWatchlistStore((s) => s.groups);
 
   const symbolsQuery = useQuery({
     queryKey: ["market-symbols", "futures"],
@@ -44,8 +43,24 @@ export function FuturesPoolPicker({
 
   const selectedSet = useMemo(() => new Set(value), [value]);
 
+  const groupPresets = useMemo(
+    () =>
+      watchlistGroups.map((g) => {
+        const syms = Array.from(
+          new Set(
+            g.items
+              .filter((r) => r.market === "futures")
+              .map((r) => normalizeBinanceSymbol(r.symbol))
+              .filter((s) => s.endsWith("USDT"))
+          )
+        );
+        return { id: g.id, name: g.name, syms };
+      }),
+    [watchlistGroups]
+  );
+
   const toggleSymbol = (sym: string) => {
-    const clean = sym.replace("/", "").toUpperCase();
+    const clean = normalizeBinanceSymbol(sym);
     if (selectedSet.has(clean)) {
       onChange(value.filter((s) => s !== clean));
     } else {
@@ -53,26 +68,14 @@ export function FuturesPoolPicker({
     }
   };
 
-  const applyWatchlistPreset = () => {
-    const syms = Array.from(
-      new Set(
-        watchlistItems
-          .filter((w) => w.market === "futures")
-          .map((w) => w.symbol.replace("/", "").toUpperCase())
-          .filter((s) => s.endsWith("USDT"))
-      )
-    );
-    if (syms.length > 0) onChange(syms);
-  };
-
-  const applyTop10Preset = () => {
-    const syms = allFutures.slice(0, 10).map((item) => item.symbol);
-    if (syms.length > 0) onChange(syms);
-  };
-
-  const applyDefaultPoolPreset = () => {
-    if (defaultPool && defaultPool.length > 0) {
-      onChange(Array.from(new Set(defaultPool.map((s) => s.toUpperCase()))));
+  const toggleGroup = (syms: string[]) => {
+    if (syms.length === 0) return;
+    const allSelected = syms.every((s) => selectedSet.has(s));
+    if (allSelected) {
+      const removeSet = new Set(syms);
+      onChange(value.filter((s) => !removeSet.has(s)));
+    } else {
+      onChange(Array.from(new Set([...value, ...syms])));
     }
   };
 
@@ -81,10 +84,9 @@ export function FuturesPoolPicker({
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-ink">
-            跨币种永续标的池（USDT 本位）
-          </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-semibold text-ink">永续标的池</span>
+          <HelpTip content="USDT 本位永续合约跨币验证（至少 3 币），80% 开发集与 20% 盲测锁箱物理隔离。" />
           <Badge
             variant={tooFew ? "down" : "accent"}
             className="num px-1.5 py-0 text-[10.5px]"
@@ -92,111 +94,128 @@ export function FuturesPoolPicker({
             {value.length} 币
           </Badge>
         </div>
-        {value.length > 0 ? (
-          <button
-            type="button"
-            onClick={() => onChange([])}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-down/10 hover:text-down"
-          >
-            <Trash2 className="h-3 w-3" /> 清空
-          </button>
-        ) : null}
-      </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {defaultPool && defaultPool.length > 0 ? (
-            <Button
+        <div className="flex items-center gap-1.5">
+          {value.length > 0 ? (
+            <button
               type="button"
-              size="xs"
-              variant="outline"
-              onClick={applyDefaultPoolPreset}
+              onClick={() => onChange([])}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:bg-down/10 hover:text-down"
             >
-              当前 S1 扫描池
-            </Button>
+              <Trash2 className="h-3 w-3" /> 清空
+            </button>
           ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={applyWatchlistPreset}
-          >
-            自选永续池
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={applyTop10Preset}
-            disabled={allFutures.length === 0}
-          >
-            主流 Top 10
-          </Button>
-        </div>
 
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button type="button" size="xs" variant="secondary">
-              <Plus className="h-3.5 w-3.5" /> 添加币种
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-[332px] overflow-hidden p-0">
-            <div className="border-b border-line bg-elevated/40 p-2.5">
-              <Input
-                size="sm"
-                prefix={<Search className="h-3.5 w-3.5" />}
-                clearable
-                onClear={() => setSearch("")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索 USDT 永续合约，如 BTC、SOL…"
-              />
-            </div>
-            <div className="max-h-[268px] space-y-0.5 overflow-y-auto p-1.5">
-              {symbolsQuery.isLoading ? (
-                <div className="py-8 text-center text-xs text-muted">加载合约列表…</div>
-              ) : filtered.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted">
-                  无匹配 USDT 永续合约
-                </div>
-              ) : (
-                filtered.map((item) => {
-                  const checked = selectedSet.has(item.symbol);
-                  return (
-                    <button
-                      key={item.symbol}
-                      type="button"
-                      onClick={() => toggleSymbol(item.symbol)}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-hover",
-                        checked && "bg-accent/15 text-ink"
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button type="button" size="xs" variant="secondary">
+                <Plus className="h-3.5 w-3.5" /> 添加币种
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[332px] overflow-hidden p-0">
+              {groupPresets.length > 0 ? (
+                <div className="border-b border-line bg-elevated/35 px-2.5 py-2">
+                  <div className="mb-1.5 flex items-center gap-1 text-[10.5px] font-medium text-muted">
+                    <span>自选分组</span>
+                    <HelpTip content="点击分组一键加入该分组内全部 USDT 永续合约，再次点击移除。" />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {groupPresets.map((g) => {
+                      const total = g.syms.length;
+                      const picked = g.syms.filter((s) => selectedSet.has(s)).length;
+                      const allSelected = total > 0 && picked === total;
+                      const btn = (
+                        <button
+                          key={g.id}
+                          type="button"
+                          disabled={total === 0}
+                          onClick={() => toggleGroup(g.syms)}
                           className={cn(
-                            "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
-                            checked
-                              ? "border-accent bg-accent text-white"
-                              : "border-line-strong bg-control"
+                            "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                            allSelected
+                              ? "border-accent/55 bg-accent/15 text-accent-soft"
+                              : picked > 0
+                                ? "border-accent/35 bg-control text-ink hover:bg-hover"
+                                : "border-line bg-control text-muted hover:border-line-strong hover:text-ink"
                           )}
                         >
-                          {checked ? <Check className="h-2.5 w-2.5" /> : null}
+                          {allSelected ? <Check className="h-2.5 w-2.5 shrink-0" /> : null}
+                          <span className="max-w-[110px] truncate">{g.name}</span>
+                          <span className="num text-[10px] opacity-80">
+                            {picked > 0 && !allSelected ? `${picked}/${total}` : total}
+                          </span>
+                        </button>
+                      );
+                      return total === 0 ? (
+                        <Tooltip key={g.id} content="该分组暂无 USDT 永续合约">
+                          <span className="inline-flex">{btn}</span>
+                        </Tooltip>
+                      ) : (
+                        btn
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="border-b border-line bg-elevated/25 p-2.5">
+                <Input
+                  size="sm"
+                  prefix={<Search className="h-3.5 w-3.5" />}
+                  clearable
+                  onClear={() => setSearch("")}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索 USDT 永续合约，如 BTC、SOL…"
+                />
+              </div>
+
+              <div className="max-h-[248px] space-y-0.5 overflow-y-auto p-1.5">
+                {symbolsQuery.isLoading ? (
+                  <div className="py-8 text-center text-xs text-muted">加载合约列表…</div>
+                ) : filtered.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-muted">
+                    无匹配 USDT 永续合约
+                  </div>
+                ) : (
+                  filtered.map((item) => {
+                    const checked = selectedSet.has(item.symbol);
+                    return (
+                      <button
+                        key={item.symbol}
+                        type="button"
+                        onClick={() => toggleSymbol(item.symbol)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs transition-colors hover:bg-hover",
+                          checked && "bg-accent/15 text-ink"
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={cn(
+                              "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                              checked
+                                ? "border-accent bg-accent text-white"
+                                : "border-line-strong bg-control"
+                            )}
+                          >
+                            {checked ? <Check className="h-2.5 w-2.5" /> : null}
+                          </span>
+                          <span className="truncate font-mono font-medium">
+                            {item.symbol}
+                          </span>
+                        </div>
+                        <span className="num shrink-0 text-right text-[10.5px] text-muted">
+                          {formatVolume(item.quoteVolume24h)}
                         </span>
-                        <span className="truncate font-mono font-medium">
-                          {item.symbol}
-                        </span>
-                      </div>
-                      <span className="num shrink-0 text-right text-[10.5px] text-muted">
-                        {formatVolume(item.quoteVolume24h)}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </PopoverContent>
-        </Popover>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
 
       <div
@@ -206,9 +225,7 @@ export function FuturesPoolPicker({
         )}
       >
         {value.length === 0 ? (
-          <span className="px-1 text-xs text-muted">
-            请至少选择 3 个 USDT 永续合约
-          </span>
+          <span className="px-1 text-xs text-muted">请至少选择 3 个 USDT 永续合约</span>
         ) : (
           value.map((sym) => (
             <span
@@ -232,13 +249,9 @@ export function FuturesPoolPicker({
       {tooFew ? (
         <div className="inline-flex items-center gap-1 text-[11px] text-down">
           <AlertTriangle className="h-3 w-3 shrink-0" />
-          防过拟合要求跨币池验证，至少选择 3 个永续合约
+          至少选择 3 个永续合约
         </div>
-      ) : (
-        <div className="text-[11px] text-muted">
-          1h 周期统一撮合 · 80% 开发集 / 20% 盲测锁箱物理隔离
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

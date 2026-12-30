@@ -45,7 +45,6 @@ export const Slider = React.forwardRef<
                   key={stop}
                   type="button"
                   disabled={disabled}
-                  title={`${stop}%`}
                   aria-label={`设至 ${stop}%`}
                   style={{ left: `${stop}%` }}
                   onPointerDown={(e) => e.stopPropagation()}

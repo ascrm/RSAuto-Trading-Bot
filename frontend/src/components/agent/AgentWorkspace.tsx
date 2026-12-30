@@ -14,7 +14,6 @@ import {
   Loader2,
   RotateCcw,
   Send,
-  ShieldCheck,
   Sparkles,
   Square,
   TrendingDown,
@@ -27,6 +26,7 @@ import { OptimizerProposalCard } from "@/components/agent/OptimizerProposalCard"
 import { SessionSummaryCard } from "@/components/agent/SessionSummaryCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { HelpTip, Tooltip } from "@/components/ui/tooltip";
 import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import type { AgentChatMessage, AgentToolCallTrace, OptimizerProposal } from "@/types/agent";
 import { cn } from "@/utils/cn";
@@ -627,37 +627,33 @@ export function AgentWorkspace({
             {/* 精炼欢迎空状态 */}
             {showWelcome ? (
               <div className="py-10">
-                <div className="mb-7 flex flex-col items-center text-center">
+                <div className="mb-6 flex flex-col items-center text-center">
                   <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-accent/45 bg-accent/15 text-accent-soft">
                     <Bot className="h-5 w-5" />
                   </div>
-                  <h2 className="text-base font-semibold text-ink">
-                    AI 量化优化与反过拟合审计工作台
-                  </h2>
-                  <p className="mt-1.5 max-w-[500px] text-xs leading-relaxed text-muted">
-                    基于真实 SQLite 账本与只读工具给出证据化审计，所有优化提案均需人工确认后才会启动。
-                  </p>
+                  <div className="inline-flex items-center gap-1.5">
+                    <h2 className="text-base font-semibold text-ink">
+                      AI 量化优化与审计工作台
+                    </h2>
+                    <HelpTip content="基于真实 SQLite 账本与只读工具给出证据化审计，所有优化提案均需人工确认后才会启动。" />
+                  </div>
                 </div>
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {QUICK_CARDS.map(({ icon: Icon, title, subtitle, prompt }) => (
-                    <button
-                      key={title}
-                      type="button"
-                      onClick={() => void sendMessage(prompt)}
-                      className="group flex items-start gap-3 rounded-xl border border-line bg-panel/90 p-3.5 text-left transition-all hover:border-accent/55 hover:bg-elevated/60"
-                    >
-                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent-soft transition-colors group-hover:border-accent/50 group-hover:bg-accent/20">
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[12.5px] font-semibold text-ink group-hover:text-accent-soft">
-                          {title}
+                    <Tooltip key={title} content={subtitle} delayMs={450}>
+                      <button
+                        type="button"
+                        onClick={() => void sendMessage(prompt)}
+                        className="group flex items-center gap-3 rounded-xl border border-line bg-panel/90 px-3.5 py-3 text-left transition-all hover:border-accent/55 hover:bg-elevated/60"
+                      >
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent/10 text-accent-soft transition-colors group-hover:border-accent/50 group-hover:bg-accent/20">
+                          <Icon className="h-4 w-4" />
                         </div>
-                        <p className="mt-0.5 text-[11.5px] leading-relaxed text-muted">
-                          {subtitle}
-                        </p>
-                      </div>
-                    </button>
+                        <span className="truncate text-[12.5px] font-semibold text-ink group-hover:text-accent-soft">
+                          {title}
+                        </span>
+                      </button>
+                    </Tooltip>
                   ))}
                 </div>
               </div>
@@ -904,29 +900,31 @@ export function AgentWorkspace({
         {showScrollTop || showScrollBottom ? (
           <div className="absolute bottom-4 right-4 z-20 flex flex-col gap-1.5">
             {showScrollTop ? (
-              <button
-                type="button"
-                aria-label="回到顶部"
-                title="回到顶部"
-                onClick={scrollToTop}
-                className="ui-fade-in flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-elevated/90 text-muted shadow-lg backdrop-blur-sm transition-all hover:border-accent/60 hover:text-ink"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
+              <Tooltip content="回到顶部" side="left">
+                <button
+                  type="button"
+                  aria-label="回到顶部"
+                  onClick={scrollToTop}
+                  className="ui-fade-in flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-elevated/90 text-muted shadow-lg backdrop-blur-sm transition-all hover:border-accent/60 hover:text-ink"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             ) : null}
             {showScrollBottom ? (
-              <button
-                type="button"
-                aria-label="回到底部"
-                title="回到底部"
-                onClick={scrollToBottom}
-                className="ui-fade-in relative flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-elevated/90 text-muted shadow-lg backdrop-blur-sm transition-all hover:border-accent/60 hover:text-ink"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-                {streaming ? (
-                  <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-elevated animate-pulse" />
-                ) : null}
-              </button>
+              <Tooltip content="回到底部" side="left">
+                <button
+                  type="button"
+                  aria-label="回到底部"
+                  onClick={scrollToBottom}
+                  className="ui-fade-in relative flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-elevated/90 text-muted shadow-lg backdrop-blur-sm transition-all hover:border-accent/60 hover:text-ink"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                  {streaming ? (
+                    <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-accent ring-2 ring-elevated animate-pulse" />
+                  ) : null}
+                </button>
+              </Tooltip>
             ) : null}
           </div>
         ) : null}
@@ -976,30 +974,23 @@ export function AgentWorkspace({
             <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
               <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted">
                 {shortSessionId ? (
-                  <span
-                    title={activeSessionId ?? undefined}
-                    className="inline-flex max-w-[200px] items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[10.5px] text-accent-soft"
-                  >
-                    <span className="truncate">{shortSessionId}</span>
-                    <button
-                      type="button"
-                      aria-label="解除关联会话"
-                      onClick={onClearLinkedSession}
-                      className="shrink-0 rounded hover:bg-accent/20"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
+                  <Tooltip content={activeSessionId ?? ""}>
+                    <span className="inline-flex max-w-[200px] items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[10.5px] text-accent-soft">
+                      <span className="truncate">{shortSessionId}</span>
+                      <button
+                        type="button"
+                        aria-label="解除关联会话"
+                        onClick={onClearLinkedSession}
+                        className="shrink-0 rounded hover:bg-accent/20"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  </Tooltip>
                 ) : null}
-                <span className="hidden shrink-0 items-center gap-1 text-[10.5px] text-up/90 sm:inline-flex">
-                  <ShieldCheck className="h-3 w-3" /> 人机共决
-                </span>
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <span className="hidden text-[10.5px] text-muted/70 md:inline">
-                  Enter 发送 · Shift+Enter 换行
-                </span>
                 {streaming ? (
                   <Button
                     variant="danger"

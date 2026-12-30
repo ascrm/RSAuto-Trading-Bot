@@ -27,6 +27,7 @@ import { SessionSummaryCard } from "@/components/agent/SessionSummaryCard";
 import { ConfirmActionDialog } from "@/components/optimizer/ConfirmActionDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   Select,
   SelectContent,
@@ -316,20 +317,23 @@ export function AgentChatDrawer() {
               </SelectContent>
             </Select>
           </div>
-          <Button variant="secondary" size="xs" onClick={handleNewThread} title="开启新对话">
-            <Plus className="h-3.5 w-3.5" /> 新对话
-          </Button>
-          {activeThreadId ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-muted hover:text-down"
-              onClick={() => setConfirmDeleteOpen(true)}
-              title="删除当前对话"
-              aria-label="删除当前对话"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
+          <Tooltip content="开启新对话">
+            <Button variant="secondary" size="xs" onClick={handleNewThread}>
+              <Plus className="h-3.5 w-3.5" /> 新对话
             </Button>
+          </Tooltip>
+          {activeThreadId ? (
+            <Tooltip content="删除当前对话">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted hover:text-down"
+                onClick={() => setConfirmDeleteOpen(true)}
+                aria-label="删除当前对话"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip>
           ) : null}
         </div>
 
@@ -527,16 +531,17 @@ export function AgentChatDrawer() {
             className="min-h-[42px] max-h-[120px] flex-1 resize-none rounded-md border border-line bg-control px-3 py-2 text-xs text-ink outline-none placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/25"
           />
           {sending ? (
-            <Button
-              variant="danger"
-              size="icon"
-              className="h-[42px] w-[42px] shrink-0"
-              onClick={cancelPendingRequest}
-              aria-label="停止请求"
-              title="停止请求"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" />
-            </Button>
+            <Tooltip content="停止请求">
+              <Button
+                variant="danger"
+                size="icon"
+                className="h-[42px] w-[42px] shrink-0"
+                onClick={cancelPendingRequest}
+                aria-label="停止请求"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </Button>
+            </Tooltip>
           ) : (
             <Button
               size="icon"

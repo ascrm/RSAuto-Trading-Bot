@@ -93,7 +93,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/backtest/history", get(routes_core::get_backtest_history))
         .route(
             "/backtest/history/{run_id}",
-            get(routes_core::get_backtest_detail),
+            get(routes_core::get_backtest_detail).delete(routes_core::delete_backtest_run),
         )
         .route("/records/summary", get(routes_core::get_records_summary))
         .route("/records/list", get(routes_core::get_records_list))

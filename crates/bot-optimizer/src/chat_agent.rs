@@ -2,14 +2,17 @@ use crate::portfolio_sim::build_wfa_folds;
 use crate::profiles::StrategyProfileStore;
 use crate::read_tools::read_strategy_impl;
 use crate::search::{
-    apply_search_space_override, build_initial_s1_space, build_optimizer_capabilities,
-    locked_risk_invariants_json, space_to_json,
+    apply_s1_fixed_override, apply_search_space_override, apply_session_risk_override,
+    build_initial_s1_space, build_optimizer_capabilities, effective_risk_json,
+    locked_risk_invariants_json, promotion_gate_rules_json, session_override_specs_json,
+    space_to_json,
 };
 use crate::vault::{compute_holdout_overlap, SplitSpec};
 use bot_core::S1Params;
 use bot_domain::config::{
     timeframe_ms, to_binance_symbol, BotConfig, EnvSettings, DEFAULT_S1_POOL,
 };
+use bot_domain::dto::{S1FixedParamsOverrideDto, SessionRiskOverrideDto};
 use bot_domain::error::{BotError, BotResult};
 use bot_domain::redact_text;
 use bot_storage::{now_ms, SqliteRepository};
@@ -38,7 +41,8 @@ const CHAT_SYSTEM_PROMPT: &str = r#"你是严谨的 Binance USDⓈ-M 永续合�
 2. 严格只读与 Human-in-the-Loop：不能下单、不能修改风控、不能解封 SEALED 盲测、不能自动启动优化任务；需要建议新跑优化时只能调用 `propose_optimizer_run` 生成待确认提案卡片。
 3. 能力边界：优化器仅支持 `s1_donchian`（1h/4h），不受 S2 开关影响；`enableShort=false` 为纯多头；手续费/滑点下限为 0.0005 / 0.0005；采用共享保证金池、NEXT_BAR_OPEN、ADX14 优先排序、210 根预热与确定性种子。
 4. 防过拟合 6 点审计清单：IS/OOS 衰减、≥75% 高原正期望率（同时拆解 `neighborProfitableRatio` 与 `neighborDdPassRatio`）、2x 滑点与剔除极值暴利单、活跃币种覆盖与单币贡献、OOS 样本量与分周期 t（1h≥1.50 / 4h≥1.25）、双熔断对比（`crossFoldHalt` vs `perFoldIndependent`）。
-5. 源码解读原则：“代码解释机制，数据决定结论”。"#;
+5. 源码解读原则：“代码解释机制，数据决定结论”。
+6. 会话级实验覆写原则：除 4 维自动搜索区间外，`propose_optimizer_run` 还支持安全的会话级覆写 `riskOverride`（`riskPerTradePct`: 0.25~2.0，`maxConcurrentPositions`: 1~3）与 `fixedParamsOverride`（`dc_exit_period`: 0 或 6~30，`max_stretch_atr`: 2.0~8.0，`breakeven_r`: 0 或 0.5~3.0，`vol_multiplier`: 0.0~2.5），不会修改全局设置或放松硬红线/门禁/盲测。面向非专业用户时，每次提案尽量只改 1~2 项并用通俗中文说明原因与预期效果。"#;
 
 /// Whitelist & cap context JSON to <= 1024 UTF-8 bytes (P1-06 prompt injection guard).
 pub fn sanitize_chat_context(raw: &Value) -> Value {
@@ -134,7 +138,7 @@ pub fn chat_tool_schemas() -> Value {
         {"type": "function", "function": {"name": "get_profiles_and_drift_status", "description": "查看策略参数包签名完整性与L0-L3实盘漂移监控状态", "parameters": {"type": "object", "properties": {}}}},
         {"type": "function", "function": {"name": "list_recent_backtests", "description": "查看最近单币回测记录", "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}}},
         {"type": "function", "function": {"name": "get_strategy_implementation", "description": "读取编译期嵌入的白名单策略/风控源码区段", "parameters": {"type": "object", "properties": {"section": {"type": "string"}}, "required": ["section"]}}},
-        {"type": "function", "function": {"name": "propose_optimizer_run", "description": "校验参数并生成待用户确认的优化运行提案卡片（不会自动启动）", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "rationale": {"type": "string"}, "timeframe": {"type": "string"}, "symbols": {"type": "array", "items": {"type": "string"}}, "lookbackMonths": {"type": "integer"}, "maxRounds": {"type": "integer"}, "trialsPerRound": {"type": "integer"}, "isDays": {"type": "integer"}, "oosDays": {"type": "integer"}, "embargoDays": {"type": "integer"}, "minOosTrades": {"type": "integer"}, "enableShort": {"type": "boolean"}, "initialUsdt": {"type": "number"}, "searchSpaceOverride": {"type": "object"}}}}}
+        {"type": "function", "function": {"name": "propose_optimizer_run", "description": "校验参数并生成待用户确认的优化运行提案卡片（不会自动启动）", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "rationale": {"type": "string"}, "timeframe": {"type": "string"}, "symbols": {"type": "array", "items": {"type": "string"}}, "lookbackMonths": {"type": "integer"}, "maxRounds": {"type": "integer"}, "trialsPerRound": {"type": "integer"}, "isDays": {"type": "integer"}, "oosDays": {"type": "integer"}, "embargoDays": {"type": "integer"}, "minOosTrades": {"type": "integer"}, "enableShort": {"type": "boolean"}, "initialUsdt": {"type": "number"}, "searchSpaceOverride": {"type": "object"}, "riskOverride": {"type": "object", "description": "会话级仓位与风控档位覆写（仅本次实验，不改全局设置）", "properties": {"riskPerTradePct": {"type": "number", "description": "单笔风险比例 0.25~2.0"}, "maxConcurrentPositions": {"type": "integer", "description": "最大同时持仓数 1~3"}}}, "fixedParamsOverride": {"type": "object", "description": "会话级 S1 行为参数覆写（不进 4 维自动搜索）", "properties": {"dc_exit_period": {"type": "integer", "description": "反向通道平仓周期，0 关闭或 6~30"}, "max_stretch_atr": {"type": "number", "description": "防追高乖离上限 2.0~8.0"}, "breakeven_r": {"type": "number", "description": "保本止损触发倍数，0 关闭或 0.5~3.0"}, "vol_multiplier": {"type": "number", "description": "突破放量门槛 0.0~2.5"}}}}}}}
     ])
 }
 
@@ -175,12 +179,38 @@ impl QuantChatAgent {
         let out = match name {
             "get_system_config_and_params" => {
                 let cfg = self.config.read().await.clone();
+                let active_id = cfg.active_s1_profile_id.clone().unwrap_or_default();
+                let active_s1_params = if !active_id.is_empty() {
+                    self.profiles
+                        .load_and_verify(&active_id)
+                        .await
+                        .ok()
+                        .and_then(|p| p.get("params").cloned())
+                        .unwrap_or_else(|| json!(S1Params::default()))
+                } else {
+                    json!(S1Params::default())
+                };
                 json!({
                     "mode": cfg.mode,
                     "enableS1": cfg.enable_s1_donchian,
                     "s1EnableShort": cfg.s1_enable_short,
                     "lockedRiskInvariants": locked_risk_invariants_json(),
+                    "runtimeRiskConfig": {
+                        "leverage": cfg.leverage,
+                        "riskPerTradePct": cfg.risk_per_trade_pct,
+                        "maxNotionalEquityRatio": cfg.max_notional_equity_ratio,
+                        "maxConcurrentPositions": cfg.max_concurrent_positions,
+                        "dailyMaxLossPct": cfg.daily_max_loss_pct,
+                        "maxDrawdownPct": cfg.max_drawdown_pct,
+                        "feeRate": cfg.fee_rate,
+                        "slippageRate": cfg.slippage_rate,
+                    },
+                    "effectiveRisk": effective_risk_json(&cfg),
+                    "activeS1Params": active_s1_params,
+                    "defaultS1Params": S1Params::default(),
                     "tunableParamSpecs": space_to_json(&build_initial_s1_space()),
+                    "sessionOverrideSpecs": session_override_specs_json(),
+                    "promotionGateRules": promotion_gate_rules_json(),
                     "capabilities": build_optimizer_capabilities(1.50),
                     "activeS1ProfileId": cfg.active_s1_profile_id,
                     "defaultPool": DEFAULT_S1_POOL,
@@ -380,6 +410,103 @@ impl QuantChatAgent {
             }
         }
         let eff_space = apply_search_space_override(&base, &ov_map).map_err(|e| e.to_string())?;
+        let cfg = self.config.read().await.clone();
+        let base_eff = effective_risk_json(&cfg);
+        let default_s1 = S1Params::default();
+
+        let risk_ov: Option<SessionRiskOverrideDto> = match args.get("riskOverride") {
+            Some(v) if !v.is_null() => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| format!("riskOverride 格式无效: {e}"))?,
+            ),
+            _ => None,
+        };
+        let fixed_ov: Option<S1FixedParamsOverrideDto> = match args.get("fixedParamsOverride") {
+            Some(v) if !v.is_null() => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| format!("fixedParamsOverride 格式无效: {e}"))?,
+            ),
+            _ => None,
+        };
+        let _ = apply_session_risk_override(&cfg, risk_ov.as_ref()).map_err(|e| e.to_string())?;
+        let _ = apply_s1_fixed_override(fixed_ov.as_ref()).map_err(|e| e.to_string())?;
+
+        let mut override_diffs = Vec::new();
+        if let Some(r) = risk_ov.as_ref() {
+            if let Some(v) = r.risk_per_trade_pct {
+                override_diffs.push(json!({
+                    "param": "riskPerTradePct",
+                    "label": "单笔风险比例",
+                    "group": "risk",
+                    "defaultVal": base_eff["riskPerTradePct"].as_f64().unwrap_or(2.0),
+                    "value": v,
+                    "unit": "%",
+                }));
+            }
+            if let Some(v) = r.max_concurrent_positions {
+                override_diffs.push(json!({
+                    "param": "maxConcurrentPositions",
+                    "label": "最大同时持仓数",
+                    "group": "risk",
+                    "defaultVal": base_eff["maxConcurrentPositions"].as_u64().unwrap_or(3),
+                    "value": v,
+                    "unit": "个",
+                }));
+            }
+        }
+        if let Some(f) = fixed_ov.as_ref() {
+            if let Some(v) = f.dc_exit_period {
+                override_diffs.push(json!({
+                    "param": "dc_exit_period",
+                    "label": "反向通道平仓周期",
+                    "group": "strategy",
+                    "defaultVal": default_s1.dc_exit_period,
+                    "value": v,
+                    "unit": "根",
+                }));
+            }
+            if let Some(v) = f.max_stretch_atr {
+                override_diffs.push(json!({
+                    "param": "max_stretch_atr",
+                    "label": "防追高乖离上限",
+                    "group": "strategy",
+                    "defaultVal": default_s1.max_stretch_atr,
+                    "value": v,
+                    "unit": "ATR",
+                }));
+            }
+            if let Some(v) = f.breakeven_r {
+                override_diffs.push(json!({
+                    "param": "breakeven_r",
+                    "label": "保本止损触发倍数",
+                    "group": "strategy",
+                    "defaultVal": default_s1.breakeven_r,
+                    "value": v,
+                    "unit": "R",
+                }));
+            }
+            if let Some(v) = f.vol_multiplier {
+                override_diffs.push(json!({
+                    "param": "vol_multiplier",
+                    "label": "突破放量门槛",
+                    "group": "strategy",
+                    "defaultVal": default_s1.vol_multiplier,
+                    "value": v,
+                    "unit": "x",
+                }));
+            }
+        }
+        let risk_ov_out = risk_ov
+            .as_ref()
+            .filter(|r| !r.is_empty())
+            .map(|r| json!(r))
+            .unwrap_or(Value::Null);
+        let fixed_ov_out = fixed_ov
+            .as_ref()
+            .filter(|f| !f.is_empty())
+            .map(|f| json!(f))
+            .unwrap_or(Value::Null);
+
         let mut diffs = Vec::new();
         let mut override_out = serde_json::Map::new();
         for (k, sp) in &eff_space {
@@ -423,6 +550,9 @@ impl QuantChatAgent {
             "initialUsdt": initial_usdt,
             "searchSpaceOverride": Value::Object(override_out),
             "spaceDiffs": diffs,
+            "riskOverride": risk_ov_out,
+            "fixedParamsOverride": fixed_ov_out,
+            "overrideDiffs": override_diffs,
             "estimatedFolds": folds.len(),
             "devDays": dev_days,
             "holdoutDays": holdout_days,

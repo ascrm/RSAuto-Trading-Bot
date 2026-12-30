@@ -1,5 +1,6 @@
 use bot_core::S1Params;
 use bot_domain::config::BotConfig;
+use bot_domain::dto::{S1FixedParamsOverrideDto, SessionRiskOverrideDto};
 use bot_domain::error::{BotError, BotResult};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -161,8 +162,160 @@ pub fn snap_to_step(val: f64, step: f64, hard_min: f64, hard_max: f64, is_int: b
     }
 }
 
-pub fn build_s1_params(overrides: &BTreeMap<String, f64>) -> S1Params {
+pub fn promotion_gate_rules_json() -> Value {
+    json!({
+        "minOosTStat1h": 1.50,
+        "minOosTStat4h": 1.25,
+        "maxOosDrawdownPct": 18.0,
+        "minPositiveFoldRatio": 0.50,
+        "minPositiveSymbolRatio": 0.50,
+        "minActiveSymbolRatio": 0.50,
+        "maxSymbolProfitShare": 0.40,
+        "maxSymbolProfitShareSmallPool": 0.50,
+        "minDoubleSlippagePf": 1.02,
+        "exTopTradesDropPct": 0.01,
+        "minExTopPf": 1.00,
+        "minWfaEfficiencyRatio": 0.45,
+        "minNeighborPositiveRatio": 0.75,
+        "minNeighborMeanScore": 0.0,
+        "minCompositeScore": 0.10
+    })
+}
+
+pub fn session_override_specs_json() -> Value {
+    json!({
+        "riskPerTradePct": {
+            "group": "risk",
+            "label": "单笔风险比例",
+            "min": 0.25,
+            "max": 2.0,
+            "step": 0.05,
+            "unit": "%",
+            "isInt": false
+        },
+        "maxConcurrentPositions": {
+            "group": "risk",
+            "label": "最大同时持仓数",
+            "min": 1,
+            "max": 3,
+            "step": 1,
+            "unit": "个",
+            "isInt": true
+        },
+        "dc_exit_period": {
+            "group": "strategy",
+            "label": "反向通道平仓周期",
+            "min": 0,
+            "max": 30,
+            "allowedZero": true,
+            "nonzeroMin": 6,
+            "step": 1,
+            "default": 0,
+            "unit": "根",
+            "isInt": true
+        },
+        "max_stretch_atr": {
+            "group": "strategy",
+            "label": "防追高乖离上限",
+            "min": 2.0,
+            "max": 8.0,
+            "step": 0.5,
+            "default": 8.0,
+            "unit": "ATR",
+            "isInt": false
+        },
+        "breakeven_r": {
+            "group": "strategy",
+            "label": "保本止损触发倍数",
+            "min": 0.0,
+            "max": 3.0,
+            "allowedZero": true,
+            "nonzeroMin": 0.5,
+            "step": 0.25,
+            "default": 1.5,
+            "unit": "R",
+            "isInt": false
+        },
+        "vol_multiplier": {
+            "group": "strategy",
+            "label": "突破放量门槛",
+            "min": 0.0,
+            "max": 2.5,
+            "step": 0.1,
+            "default": 1.2,
+            "unit": "x",
+            "isInt": false
+        }
+    })
+}
+
+pub fn apply_session_risk_override(
+    cfg: &BotConfig,
+    ov: Option<&SessionRiskOverrideDto>,
+) -> BotResult<BotConfig> {
+    let mut out = cfg.clone();
+    if let Some(r) = ov {
+        if let Some(v) = r.risk_per_trade_pct {
+            if !v.is_finite() || !(0.25..=2.0).contains(&v) {
+                return Err(BotError::InvalidInput(
+                    "会话级单笔风险比例须在 0.25% ~ 2.0% 之间".to_string(),
+                ));
+            }
+            out.risk_per_trade_pct = v;
+        }
+        if let Some(n) = r.max_concurrent_positions {
+            if !(1..=3).contains(&n) {
+                return Err(BotError::InvalidInput(
+                    "会话级最大同时持仓数须在 1 ~ 3 之间".to_string(),
+                ));
+            }
+            out.max_concurrent_positions = n;
+        }
+    }
+    Ok(enforce_risk_invariants(&out, None))
+}
+
+pub fn apply_s1_fixed_override(ov: Option<&S1FixedParamsOverrideDto>) -> BotResult<S1Params> {
     let mut p = S1Params::default();
+    if let Some(f) = ov {
+        if let Some(v) = f.dc_exit_period {
+            if v != 0 && !(6..=30).contains(&v) {
+                return Err(BotError::InvalidInput(
+                    "反向通道平仓周期须为 0（关闭）或 6 ~ 30 之间的整数".to_string(),
+                ));
+            }
+            p.dc_exit_period = v;
+        }
+        if let Some(v) = f.max_stretch_atr {
+            if !v.is_finite() || !(2.0..=8.0).contains(&v) {
+                return Err(BotError::InvalidInput(
+                    "防追高乖离上限须在 2.0 ~ 8.0 之间".to_string(),
+                ));
+            }
+            p.max_stretch_atr = v;
+        }
+        if let Some(v) = f.breakeven_r {
+            if !v.is_finite() || (v != 0.0 && !(0.5..=3.0).contains(&v)) {
+                return Err(BotError::InvalidInput(
+                    "保本止损触发倍数须为 0（关闭）或 0.5 ~ 3.0 之间".to_string(),
+                ));
+            }
+            p.breakeven_r = v;
+        }
+        if let Some(v) = f.vol_multiplier {
+            if !v.is_finite() || !(0.0..=2.5).contains(&v) {
+                return Err(BotError::InvalidInput(
+                    "突破放量门槛须在 0.0 ~ 2.5 之间".to_string(),
+                ));
+            }
+            p.vol_multiplier = v;
+        }
+    }
+    Ok(p)
+}
+
+pub fn build_s1_params_from_base(base: &S1Params, overrides: &BTreeMap<String, f64>) -> S1Params {
+    let mut p = base.clone();
     if let Some(&v) = overrides.get("dc_entry_period") {
         p.dc_entry_period = v.round() as usize;
     }
@@ -176,6 +329,10 @@ pub fn build_s1_params(overrides: &BTreeMap<String, f64>) -> S1Params {
         p.trailing_atr_mult = v;
     }
     p
+}
+
+pub fn build_s1_params(overrides: &BTreeMap<String, f64>) -> S1Params {
+    build_s1_params_from_base(&S1Params::default(), overrides)
 }
 
 pub fn default_s1_param_map() -> BTreeMap<String, f64> {

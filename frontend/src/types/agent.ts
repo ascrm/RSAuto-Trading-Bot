@@ -1,4 +1,10 @@
-import type { SearchSpaceDiffItem, SearchSpaceOverride } from "@/types/optimizer";
+import type {
+  S1FixedParamsOverride,
+  SearchSpaceDiffItem,
+  SearchSpaceOverride,
+  SessionOverrideDiffItem,
+  SessionRiskOverride,
+} from "@/types/optimizer";
 
 export interface AgentToolCallTrace {
   tool: string;
@@ -24,6 +30,9 @@ export interface OptimizerProposal {
   initialUsdt: number;
   searchSpaceOverride?: SearchSpaceOverride;
   spaceDiffs?: SearchSpaceDiffItem[];
+  riskOverride?: SessionRiskOverride;
+  fixedParamsOverride?: S1FixedParamsOverride;
+  overrideDiffs?: SessionOverrideDiffItem[];
   estimatedFolds: number;
   devDays: number;
   holdoutDays: number;

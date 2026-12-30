@@ -737,6 +737,14 @@ export function getMockBacktestDetail(runId: string): BacktestResult {
   return generateMockBacktestResult({ symbol: runId.includes("2") ? "ANTUSDT" : "ETHUSDT" });
 }
 
+export function deleteMockBacktestRun(runId: string): boolean {
+  const history = ensureMockBacktestHistory();
+  const next = history.filter((h) => h.runId !== runId);
+  mockBacktestHistoryCache = next;
+  mockBacktestDetailCache.delete(runId);
+  return next.length !== history.length;
+}
+
 // 5,000+ 行缓存账本数据，供虚拟滚动大表格压测
 let cachedFills: FillRecord[] | null = null;
 let cachedClosed: ClosedPnlRecord[] | null = null;

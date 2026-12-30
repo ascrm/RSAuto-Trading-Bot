@@ -854,6 +854,42 @@ pub struct SearchSpaceRangeDto {
     pub max: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRiskOverrideDto {
+    #[serde(default)]
+    pub risk_per_trade_pct: Option<f64>,
+    #[serde(default)]
+    pub max_concurrent_positions: Option<usize>,
+}
+
+impl SessionRiskOverrideDto {
+    pub fn is_empty(&self) -> bool {
+        self.risk_per_trade_pct.is_none() && self.max_concurrent_positions.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct S1FixedParamsOverrideDto {
+    #[serde(default)]
+    pub dc_exit_period: Option<usize>,
+    #[serde(default)]
+    pub max_stretch_atr: Option<f64>,
+    #[serde(default)]
+    pub breakeven_r: Option<f64>,
+    #[serde(default)]
+    pub vol_multiplier: Option<f64>,
+}
+
+impl S1FixedParamsOverrideDto {
+    pub fn is_empty(&self) -> bool {
+        self.dc_exit_period.is_none()
+            && self.max_stretch_atr.is_none()
+            && self.breakeven_r.is_none()
+            && self.vol_multiplier.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CreateOptimizerSessionRequest {
@@ -870,6 +906,10 @@ pub struct CreateOptimizerSessionRequest {
     pub enable_short: bool,
     pub initial_usdt: f64,
     pub search_space_override: Option<HashMap<String, SearchSpaceRangeDto>>,
+    #[serde(default)]
+    pub risk_override: Option<SessionRiskOverrideDto>,
+    #[serde(default)]
+    pub fixed_params_override: Option<S1FixedParamsOverrideDto>,
     pub thread_id: Option<String>,
 }
 
@@ -889,6 +929,8 @@ impl Default for CreateOptimizerSessionRequest {
             enable_short: true,
             initial_usdt: 500.0,
             search_space_override: None,
+            risk_override: None,
+            fixed_params_override: None,
             thread_id: None,
         }
     }

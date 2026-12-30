@@ -78,6 +78,37 @@ impl StrategyProfileStore {
         holdout_stress: &Value,
         assumed_slippage_rate: f64,
     ) -> BotResult<Value> {
+        self.issue_candidate_profile_with_risk(
+            strategy,
+            session_id,
+            trial_id,
+            dataset_fingerprint,
+            timeframe,
+            params,
+            oos_metrics,
+            holdout_metrics,
+            holdout_stress,
+            assumed_slippage_rate,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_candidate_profile_with_risk(
+        &self,
+        strategy: &str,
+        session_id: &str,
+        trial_id: &str,
+        dataset_fingerprint: &str,
+        timeframe: &str,
+        params: &S1Params,
+        oos_metrics: &Value,
+        holdout_metrics: &Value,
+        holdout_stress: &Value,
+        assumed_slippage_rate: f64,
+        recommended_risk: Option<&Value>,
+    ) -> BotResult<Value> {
         let now_str = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let rand_hex = &Uuid::new_v4().simple().to_string()[..6];
         let profile_id = format!("{strategy}_{now_str}_{rand_hex}");
@@ -112,6 +143,11 @@ impl StrategyProfileStore {
             "createdAtTs": now_ms(),
             "activatedAtTs": Value::Null,
         });
+        if let Some(rr) = recommended_risk {
+            if let Some(obj) = prof.as_object_mut() {
+                obj.insert("recommendedRisk".to_string(), rr.clone());
+            }
+        }
         let sig = sign_profile(&prof, &self.data_dir)?;
         if let Some(obj) = prof.as_object_mut() {
             obj.insert("sha256".to_string(), json!(sig));

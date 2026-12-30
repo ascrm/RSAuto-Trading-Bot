@@ -1,14 +1,17 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Bot, Loader2, Lock, Square } from "lucide-react";
+import { ArrowUpRight, Bot, Loader2, Lock, Play, Square } from "lucide-react";
 import { toast } from "sonner";
 import { cancelOptimizerSession, fetchOptimizerSessionDetail } from "@/api/endpoints";
 import { ConfirmActionDialog } from "@/components/optimizer/ConfirmActionDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import { cn } from "@/utils/cn";
 import { formatPct } from "@/utils/format";
+import { applyOptimizerSessionToBacktest } from "@/utils/optimizerToBacktest";
 
 const STATUS_META: Record<
   string,
@@ -65,6 +68,7 @@ export function SessionSummaryCard({
   sessionId: string;
   onAskAudit?: (sessionId: string) => void;
 }) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const liveProgress = useOptimizerStore((s) => s.liveProgressBySession[sessionId]);
   const openReportDrawer = useOptimizerStore((s) => s.openReportDrawer);
@@ -240,6 +244,27 @@ export function SessionSummaryCard({
             ) : null}
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-line/60 pt-2.5">
+              {best?.params ? (
+                <Tooltip content="将此最优参数一键配置到回测界面并开始回测">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      const res = applyOptimizerSessionToBacktest(detail);
+                      if (!res.ok) {
+                        toast.error("当前会话暂无可用最优参数");
+                        return;
+                      }
+                      if (res.autoAdded && res.symbol) {
+                        toast.info(`已将 ${res.symbol} 加入默认永续自选`);
+                      }
+                      navigate("/backtest");
+                    }}
+                  >
+                    <Play className="h-3 w-3" /> 一键回测
+                  </Button>
+                </Tooltip>
+              ) : null}
               {onAskAudit ? (
                 <Button size="xs" variant="ghost" onClick={() => onAskAudit(sessionId)}>
                   <Bot className="h-3.5 w-3.5" /> AI 深度审计

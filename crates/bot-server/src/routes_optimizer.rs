@@ -3,11 +3,12 @@ use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::Json;
 use bot_bus::{SNAP_ACCOUNT, SNAP_DRIFT};
+use bot_core::S1Params;
 use bot_domain::config::DEFAULT_S1_POOL;
 use bot_domain::dto::CreateOptimizerSessionRequest;
 use bot_optimizer::{
     build_initial_s1_space, build_optimizer_capabilities, locked_risk_invariants_json,
-    space_to_json,
+    promotion_gate_rules_json, session_override_specs_json, space_to_json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -39,6 +40,8 @@ pub async fn get_optimizer_meta(State(state): State<AppState>) -> ApiResult<Json
         "strategy": "s1_donchian",
         "supportedTimeframes": ["1h", "4h"],
         "tunableParamSpecs": space_to_json(&build_initial_s1_space()),
+        "sessionOverrideSpecs": session_override_specs_json(),
+        "promotionGateRules": promotion_gate_rules_json(),
         "lockedRiskInvariants": locked_risk_invariants_json(),
         "optimizerCapabilities": build_optimizer_capabilities(1.50),
         "strategiesEnabled": {
@@ -59,6 +62,7 @@ pub async fn get_optimizer_meta(State(state): State<AppState>) -> ApiResult<Json
         "activeS1ProfileId": active_id,
         "activeS1ProfileStatus": status,
         "activeS1Params": active_params,
+        "defaultS1Params": S1Params::default(),
         "defaultPool": DEFAULT_S1_POOL,
     })))
 }

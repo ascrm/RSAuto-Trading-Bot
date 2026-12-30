@@ -6,8 +6,9 @@ use crate::scoring::{
     NeighborEval,
 };
 use crate::search::{
-    apply_search_space_override, build_initial_s1_space, build_s1_params, default_s1_param_map,
-    discrete_values, effective_risk_json, enforce_risk_invariants, param_key, sample_candidates,
+    apply_s1_fixed_override, apply_search_space_override, apply_session_risk_override,
+    build_initial_s1_space, build_s1_params_from_base, default_s1_param_map, discrete_values,
+    effective_risk_json, enforce_risk_invariants, param_key, sample_candidates,
     shrink_search_space_around_elites, space_is_converged, space_to_json, ParamSpec,
 };
 use crate::vault::{check_and_seal_holdout, SplitSpec, VaultSealedMarketReader};
@@ -16,7 +17,9 @@ use bot_core::S1Params;
 use bot_domain::config::{
     timeframe_ms, to_binance_symbol, BotConfig, EnvSettings, DEFAULT_S1_POOL,
 };
-use bot_domain::dto::{CreateOptimizerSessionRequest, KLineBar};
+use bot_domain::dto::{
+    CreateOptimizerSessionRequest, KLineBar, S1FixedParamsOverrideDto, SessionRiskOverrideDto,
+};
 use bot_domain::error::{BotError, BotResult};
 use bot_exchange::BinanceRestClient;
 use bot_storage::market_store::EIGHT_HOUR_MS;
@@ -141,6 +144,13 @@ impl OptimizerOrchestrator {
             base_space
         };
 
+        let eff_cfg = apply_session_risk_override(runtime_cfg, req.risk_override.as_ref())
+            .map_err(|e| BotError::bad_request("INVALID_OPTIMIZER_PARAMS", e.to_string()))?;
+        let base_s1_params = apply_s1_fixed_override(req.fixed_params_override.as_ref())
+            .map_err(|e| BotError::bad_request("INVALID_OPTIMIZER_PARAMS", e.to_string()))?;
+        let risk_override_clean = req.risk_override.as_ref().filter(|r| !r.is_empty());
+        let fixed_override_clean = req.fixed_params_override.as_ref().filter(|f| !f.is_empty());
+
         let lookback = req.lookback_months.clamp(6, 24) as i64;
         let max_rounds = req.max_rounds.clamp(1, 5);
         let trials_per_round = req.trials_per_round.clamp(8, 60);
@@ -188,7 +198,10 @@ impl OptimizerOrchestrator {
             "initialUsdt": initial_usdt,
             "searchSpace": space_to_json(&init_space),
             "searchSpaceOverride": req.search_space_override,
-            "lockedRisk": effective_risk_json(runtime_cfg),
+            "riskOverride": risk_override_clean,
+            "fixedParamsOverride": fixed_override_clean,
+            "baseS1Params": &base_s1_params,
+            "lockedRisk": effective_risk_json(&eff_cfg),
         });
         self.repo
             .create_opt_session(
@@ -218,7 +231,8 @@ impl OptimizerOrchestrator {
         let me = self.clone();
         let sid_c = sid.clone();
         let spec_c = spec.clone();
-        let cfg_c = runtime_cfg.clone();
+        let cfg_c = eff_cfg;
+        let base_s1_c = base_s1_params;
         let init_sp_c = init_space.clone();
         let cfg_json_c = cfg_json.clone();
         tokio::spawn(async move {
@@ -227,6 +241,7 @@ impl OptimizerOrchestrator {
                 &sid_c,
                 &spec_c,
                 &cfg_c,
+                base_s1_c,
                 cfg_json_c,
                 init_sp_c,
                 max_rounds,
@@ -484,6 +499,7 @@ impl OptimizerOrchestrator {
         sid: &str,
         spec: &SplitSpec,
         runtime_cfg: &BotConfig,
+        base_s1_params: S1Params,
         mut session_cfg: Value,
         mut current_space: BTreeMap<String, ParamSpec>,
         max_rounds: u32,
@@ -667,7 +683,7 @@ impl OptimizerOrchestrator {
             sym_candles,
             &sym_funding,
             &dc_periods,
-            &S1Params::default(),
+            &base_s1_params,
         ));
 
         let mut past_trials: Vec<(BTreeMap<String, f64>, f64)> = Vec::new();
@@ -723,6 +739,7 @@ impl OptimizerOrchestrator {
             let cache_c = cache.clone();
             let folds_c = folds.clone();
             let cfg_c = runtime_cfg.clone();
+            let base_s1_c = base_s1_params.clone();
             let tf_c = spec.timeframe.clone();
             let sid_c = sid.to_string();
             let cancel_c = cancel_flag.clone();
@@ -740,7 +757,7 @@ impl OptimizerOrchestrator {
                             return None;
                         }
                         let tid = format!("{sid_c}_r{r_idx}_t{c_idx:03}");
-                        let params = build_s1_params(pmap);
+                        let params = build_s1_params_from_base(&base_s1_c, pmap);
                         let res = catch_unwind(AssertUnwindSafe(|| {
                             let wfa = run_wfa_evaluation(
                                 &cache_c,
@@ -856,6 +873,7 @@ impl OptimizerOrchestrator {
                     let cache_n = cache.clone();
                     let folds_n = folds.clone();
                     let cfg_n = runtime_cfg.clone();
+                    let base_s1_n = base_s1_params.clone();
                     let tf_n = spec.timeframe.clone();
                     let cancel_n = cancel_flag.clone();
                     let (ntx, nrx) = tokio::sync::oneshot::channel();
@@ -866,7 +884,7 @@ impl OptimizerOrchestrator {
                                 if cancel_n.load(Ordering::Relaxed) {
                                     return None;
                                 }
-                                let p = build_s1_params(&ns.params);
+                                let p = build_s1_params_from_base(&base_s1_n, &ns.params);
                                 let wfa = run_wfa_evaluation(
                                     &cache_n,
                                     &folds_n,
@@ -1118,9 +1136,20 @@ impl OptimizerOrchestrator {
             });
         let enable_short = sess["config"]["enableShort"].as_bool().unwrap_or(true);
         let initial_usdt = sess["config"]["initialUsdt"].as_f64().unwrap_or(500.0);
+        let risk_ov: Option<SessionRiskOverrideDto> = sess["config"]
+            .get("riskOverride")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let eff_cfg = apply_session_risk_override(runtime_cfg, risk_ov.as_ref())
+            .unwrap_or_else(|_| enforce_risk_invariants(runtime_cfg, None));
+        let fixed_ov: Option<S1FixedParamsOverrideDto> = sess["config"]
+            .get("fixedParamsOverride")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let base_s1 = apply_s1_fixed_override(fixed_ov.as_ref()).unwrap_or_default();
         let pmap: BTreeMap<String, f64> =
             serde_json::from_value(best_trial["params"].clone()).unwrap_or_default();
-        let s1_params = build_s1_params(&pmap);
+        let s1_params = build_s1_params_from_base(&base_s1, &pmap);
 
         let rest = self.rest.read().await.clone();
         let holdout_warmup_ms = 210 * step_ms;
@@ -1138,7 +1167,7 @@ impl OptimizerOrchestrator {
         }
 
         let store = self.store.clone();
-        let cfg_c = runtime_cfg.clone();
+        let cfg_c = eff_cfg.clone();
         let pool = self.pool.clone();
         let syms_c = syms.clone();
         let tf_c = tf.clone();
@@ -1259,10 +1288,17 @@ impl OptimizerOrchestrator {
 
         let mut profile_opt = None;
         if passed {
-            let eff_slip = enforce_risk_invariants(runtime_cfg, None).slippage_rate;
+            let eff_slip = eff_cfg.slippage_rate;
+            let rec_risk = json!({
+                "riskPerTradePct": eff_cfg.risk_per_trade_pct,
+                "maxConcurrentPositions": eff_cfg.max_concurrent_positions,
+                "leverage": eff_cfg.leverage,
+                "maxNotionalEquityRatio": eff_cfg.max_notional_equity_ratio,
+                "maxDrawdownPct": eff_cfg.max_drawdown_pct,
+            });
             match self
                 .profiles
-                .issue_candidate_profile(
+                .issue_candidate_profile_with_risk(
                     "s1_donchian",
                     session_id,
                     &best_tid,
@@ -1273,6 +1309,7 @@ impl OptimizerOrchestrator {
                     &wfa.oos_metrics,
                     &wfa.stress,
                     eff_slip,
+                    Some(&rec_risk),
                 )
                 .await
             {

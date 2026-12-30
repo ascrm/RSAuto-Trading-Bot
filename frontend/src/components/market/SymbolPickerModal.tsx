@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Tooltip } from "@/components/ui/tooltip";
 import { tickerKey, useMarketStore } from "@/stores/useMarketStore";
 import { useSystemStore } from "@/stores/useSystemStore";
 import { DEFAULT_WATCHLIST_GROUP_ID, DEFAULT_WATCHLIST_GROUP_NAME, useWatchlistStore } from "@/stores/useWatchlistStore";
@@ -196,21 +197,22 @@ const BrowseRow = memo(function BrowseRow({
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          title={starTitle}
-          aria-label={starTitle}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleStar(symbol, market);
-          }}
-          className={cn(
-            "flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-elevated",
-            starFilled ? "text-warn" : "text-muted hover:text-warn"
-          )}
-        >
-          <Star className={cn("h-3.5 w-3.5", starFilled && "fill-current")} />
-        </button>
+        <Tooltip content={starTitle}>
+          <button
+            type="button"
+            aria-label={starTitle}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleStar(symbol, market);
+            }}
+            className={cn(
+              "flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-elevated",
+              starFilled ? "text-warn" : "text-muted hover:text-warn"
+            )}
+          >
+            <Star className={cn("h-3.5 w-3.5", starFilled && "fill-current")} />
+          </button>
+        </Tooltip>
         <span className="truncate font-mono font-medium text-ink">{symbol}</span>
         <span
           className={cn(
@@ -1073,46 +1075,58 @@ function SymbolPickerContent({
                             className="flex shrink-0 items-center gap-0.5"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              type="button"
-                              title="上移"
-                              disabled={idx === 0}
-                              onClick={() => moveGroup(g.id, "up")}
-                              className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
-                            >
-                              <ArrowUp className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              title="下移"
-                              disabled={idx === groups.length - 1}
-                              onClick={() => moveGroup(g.id, "down")}
-                              className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
-                            >
-                              <ArrowDown className="h-3 w-3" />
-                            </button>
+                            <Tooltip content="上移">
+                              <span className="inline-flex">
+                                <button
+                                  type="button"
+                                  aria-label="上移分组"
+                                  disabled={idx === 0}
+                                  onClick={() => moveGroup(g.id, "up")}
+                                  className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                              </span>
+                            </Tooltip>
+                            <Tooltip content="下移">
+                              <span className="inline-flex">
+                                <button
+                                  type="button"
+                                  aria-label="下移分组"
+                                  disabled={idx === groups.length - 1}
+                                  onClick={() => moveGroup(g.id, "down")}
+                                  className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </span>
+                            </Tooltip>
                             {!isDefault ? (
                               <>
-                                <button
-                                  type="button"
-                                  title="重命名"
-                                  onClick={() => {
-                                    setRenamingGroupId(g.id);
-                                    setRenameText(g.name);
-                                    setRenameErr("");
-                                  }}
-                                  className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink"
-                                >
-                                  <Pencil className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="删除分组"
-                                  onClick={() => setConfirmDeleteGroup(g)}
-                                  className="rounded p-0.5 text-muted hover:bg-down/15 hover:text-down"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
+                                <Tooltip content="重命名">
+                                  <button
+                                    type="button"
+                                    aria-label="重命名分组"
+                                    onClick={() => {
+                                      setRenamingGroupId(g.id);
+                                      setRenameText(g.name);
+                                      setRenameErr("");
+                                    }}
+                                    className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                </Tooltip>
+                                <Tooltip content="删除分组">
+                                  <button
+                                    type="button"
+                                    aria-label="删除分组"
+                                    onClick={() => setConfirmDeleteGroup(g)}
+                                    className="rounded p-0.5 text-muted hover:bg-down/15 hover:text-down"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </Tooltip>
                               </>
                             ) : null}
                           </div>
@@ -1273,24 +1287,32 @@ function SymbolPickerContent({
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          title="上移"
-                          disabled={idx === 0}
-                          onClick={() => reorderSymbolInGroup(managedGroup.id, idx, idx - 1)}
-                          className="rounded p-1 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
-                        >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          title="下移"
-                          disabled={idx === managedGroup.items.length - 1}
-                          onClick={() => reorderSymbolInGroup(managedGroup.id, idx, idx + 1)}
-                          className="rounded p-1 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
+                        <Tooltip content="上移">
+                          <span className="inline-flex">
+                            <button
+                              type="button"
+                              aria-label="上移币种"
+                              disabled={idx === 0}
+                              onClick={() => reorderSymbolInGroup(managedGroup.id, idx, idx - 1)}
+                              className="rounded p-1 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                          </span>
+                        </Tooltip>
+                        <Tooltip content="下移">
+                          <span className="inline-flex">
+                            <button
+                              type="button"
+                              aria-label="下移币种"
+                              disabled={idx === managedGroup.items.length - 1}
+                              onClick={() => reorderSymbolInGroup(managedGroup.id, idx, idx + 1)}
+                              className="rounded p-1 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                          </span>
+                        </Tooltip>
                         <button
                           type="button"
                           onClick={() => {

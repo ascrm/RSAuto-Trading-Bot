@@ -1390,6 +1390,15 @@ impl SqliteRepository {
         Ok(serde_json::from_str(&raw).ok())
     }
 
+    pub async fn delete_backtest_run(&self, run_id: &str) -> BotResult<bool> {
+        let res = sqlx::query("DELETE FROM backtest_runs WHERE run_id = ?")
+            .bind(run_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| BotError::Storage(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
+    }
+
     // ==================== Drift Queries ====================
 
     pub async fn get_recent_closed_pnls_after(

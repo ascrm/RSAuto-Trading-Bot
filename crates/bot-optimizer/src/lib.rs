@@ -22,8 +22,10 @@ pub use scoring::{
     NeighborEval, MIN_OOS_T_STAT,
 };
 pub use search::{
-    apply_search_space_override, build_initial_s1_space, build_optimizer_capabilities,
-    build_s1_params, effective_risk_json, locked_risk_invariants_json, sample_candidates,
+    apply_s1_fixed_override, apply_search_space_override, apply_session_risk_override,
+    build_initial_s1_space, build_optimizer_capabilities, build_s1_params,
+    build_s1_params_from_base, effective_risk_json, locked_risk_invariants_json,
+    promotion_gate_rules_json, sample_candidates, session_override_specs_json,
     shrink_search_space_around_elites, space_to_json, ParamSpec,
 };
 pub use validator::{AIOptimizationDecision, HypothesisValidator};

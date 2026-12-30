@@ -1,17 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  FlaskConical,
-  Play,
-  RotateCcw,
-} from "lucide-react";
+import { AlertTriangle, FlaskConical, Play } from "lucide-react";
 import { toast } from "sonner";
 import { startOptimizerSession } from "@/api/endpoints";
+import { CreateOptimizerAdvancedSection } from "@/components/optimizer/CreateOptimizerAdvancedSection";
 import { FuturesPoolPicker } from "@/components/optimizer/FuturesPoolPicker";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,12 +18,15 @@ import {
 import { NumberInput } from "@/components/ui/number-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
+import { HelpTip } from "@/components/ui/tooltip";
 import { StrategyName } from "@/constants/strategies";
 import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import type {
   OptimizerMetaResponse,
+  S1FixedParamsOverride,
   SearchSpaceOverride,
   SearchSpaceParamSpec,
+  SessionRiskOverride,
 } from "@/types/optimizer";
 import { cn } from "@/utils/cn";
 
@@ -108,11 +104,31 @@ export function CreateOptimizerModal({
   const [embargoDays, setEmbargoDays] = useState("0");
   const [minOosTrades, setMinOosTrades] = useState("80");
   const [enableShort, setEnableShort] = useState(true);
+  const [riskPerTradePct, setRiskPerTradePct] = useState("2");
+  const [maxConcurrentPositions, setMaxConcurrentPositions] = useState("3");
+  const [dcExitPeriod, setDcExitPeriod] = useState("0");
+  const [maxStretchAtr, setMaxStretchAtr] = useState("8");
+  const [breakevenR, setBreakevenR] = useState("1.5");
+  const [volMultiplier, setVolMultiplier] = useState("1.2");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [rangeInputs, setRangeInputs] = useState<
     Record<string, { min: string; max: string }>
   >({});
   const [submitting, setSubmitting] = useState(false);
+
+  const defaultOverrides = useMemo(() => {
+    const rawRisk = Number(meta?.runtimeRiskConfig?.riskPerTradePct ?? 2.0);
+    const rawConc = Math.round(Number(meta?.runtimeRiskConfig?.maxConcurrentPositions ?? 3));
+    const s1 = meta?.defaultS1Params ?? {};
+    return {
+      riskPerTradePct: Number.isFinite(rawRisk) ? Math.min(2.0, Math.max(0.25, rawRisk)) : 2.0,
+      maxConcurrentPositions: Number.isFinite(rawConc) ? Math.min(3, Math.max(1, rawConc)) : 3,
+      dc_exit_period: Number.isFinite(s1.dc_exit_period) ? s1.dc_exit_period : 0,
+      max_stretch_atr: Number.isFinite(s1.max_stretch_atr) ? s1.max_stretch_atr : 8.0,
+      breakeven_r: Number.isFinite(s1.breakeven_r) ? s1.breakeven_r : 1.5,
+      vol_multiplier: Number.isFinite(s1.vol_multiplier) ? s1.vol_multiplier : 1.2,
+    };
+  }, [meta]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,6 +152,15 @@ export function CreateOptimizerModal({
     );
     setEnableShort(draft?.enableShort ?? true);
 
+    setRiskPerTradePct(String(draft?.riskOverride?.riskPerTradePct ?? defaultOverrides.riskPerTradePct));
+    setMaxConcurrentPositions(
+      String(draft?.riskOverride?.maxConcurrentPositions ?? defaultOverrides.maxConcurrentPositions)
+    );
+    setDcExitPeriod(String(draft?.fixedParamsOverride?.dc_exit_period ?? defaultOverrides.dc_exit_period));
+    setMaxStretchAtr(String(draft?.fixedParamsOverride?.max_stretch_atr ?? defaultOverrides.max_stretch_atr));
+    setBreakevenR(String(draft?.fixedParamsOverride?.breakeven_r ?? defaultOverrides.breakeven_r));
+    setVolMultiplier(String(draft?.fixedParamsOverride?.vol_multiplier ?? defaultOverrides.vol_multiplier));
+
     const nextRanges: Record<string, { min: string; max: string }> = {};
     for (const [k, spec] of Object.entries(specs)) {
       const ov = draft?.searchSpaceOverride?.[k];
@@ -145,14 +170,28 @@ export function CreateOptimizerModal({
       };
     }
     setRangeInputs(nextRanges);
+    const hasRiskDraft = Boolean(
+      draft?.riskOverride &&
+        (draft.riskOverride.riskPerTradePct !== undefined ||
+          draft.riskOverride.maxConcurrentPositions !== undefined)
+    );
+    const hasFixedDraft = Boolean(
+      draft?.fixedParamsOverride &&
+        (draft.fixedParamsOverride.dc_exit_period !== undefined ||
+          draft.fixedParamsOverride.max_stretch_atr !== undefined ||
+          draft.fixedParamsOverride.breakeven_r !== undefined ||
+          draft.fixedParamsOverride.vol_multiplier !== undefined)
+    );
     setAdvancedOpen(
       Boolean(
         (draft?.embargoDays && draft.embargoDays > 0) ||
           (draft?.searchSpaceOverride &&
-            Object.keys(draft.searchSpaceOverride).length > 0)
+            Object.keys(draft.searchSpaceOverride).length > 0) ||
+          hasRiskDraft ||
+          hasFixedDraft
       )
     );
-  }, [open, draft, meta, specs]);
+  }, [open, draft, meta, specs, defaultOverrides]);
 
   const baseValidation = useMemo(() => {
     const errors: Record<string, string> = {};
@@ -185,26 +224,17 @@ export function CreateOptimizerModal({
       return val;
     };
 
-    const numLookback = parseRange("lookbackMonths", lookbackMonths, "回溯月数", 6, 24, true);
-    const numInitial = parseRange("initialUsdt", initialUsdt, "初始资金", 100, 100_000, false);
-    const numRounds = parseRange("maxRounds", maxRounds, "最大轮次", 1, 5, true);
-    const numTrials = parseRange("trialsPerRound", trialsPerRound, "每轮试验数", 8, 60, true);
-    const numIsDays = parseRange("isDays", isDays, "IS 窗口", 30, 180, true);
-    const numOosDays = parseRange("oosDays", oosDays, "OOS 窗口", 14, 60, true);
-    const numEmbargo = parseRange("embargoDays", embargoDays, "IS/OOS 隔离期", 0, 14, true);
-    const numMinTrades = parseRange("minOosTrades", minOosTrades, "最小 OOS 笔数", 20, 200, true);
-
     return {
       errors,
       values: {
-        lookbackMonths: numLookback,
-        initialUsdt: numInitial,
-        maxRounds: numRounds,
-        trialsPerRound: numTrials,
-        isDays: numIsDays,
-        oosDays: numOosDays,
-        embargoDays: numEmbargo,
-        minOosTrades: numMinTrades,
+        lookbackMonths: parseRange("lookbackMonths", lookbackMonths, "回溯月数", 6, 24, true),
+        initialUsdt: parseRange("initialUsdt", initialUsdt, "初始资金", 100, 100_000, false),
+        maxRounds: parseRange("maxRounds", maxRounds, "最大轮次", 1, 5, true),
+        trialsPerRound: parseRange("trialsPerRound", trialsPerRound, "每轮试验数", 8, 60, true),
+        isDays: parseRange("isDays", isDays, "IS 窗口", 30, 180, true),
+        oosDays: parseRange("oosDays", oosDays, "OOS 窗口", 14, 60, true),
+        embargoDays: parseRange("embargoDays", embargoDays, "IS/OOS 隔离期", 0, 14, true),
+        minOosTrades: parseRange("minOosTrades", minOosTrades, "最小 OOS 笔数", 20, 200, true),
       },
     };
   }, [lookbackMonths, initialUsdt, maxRounds, trialsPerRound, isDays, oosDays, embargoDays, minOosTrades]);
@@ -257,20 +287,141 @@ export function CreateOptimizerModal({
     return { errors, override };
   }, [specs, rangeInputs]);
 
+  const sessionOverrideValidation = useMemo(() => {
+    const errors: Record<string, string> = {};
+    const riskOverride: SessionRiskOverride = {};
+    const fixedParamsOverride: S1FixedParamsOverride = {};
+
+    const parseOverride = (
+      key: string,
+      raw: string,
+      label: string,
+      min: number,
+      max: number,
+      isInt: boolean,
+      allowedZero?: boolean,
+      nonzeroMin?: number
+    ): number | null => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        errors[key] = `请输入${label}`;
+        return null;
+      }
+      const val = Number(trimmed);
+      if (!Number.isFinite(val)) {
+        errors[key] = `${label}须为有效数字`;
+        return null;
+      }
+      if (isInt && !Number.isInteger(val)) {
+        errors[key] = `${label}须为整数`;
+        return null;
+      }
+      if (allowedZero && nonzeroMin !== undefined) {
+        if (val !== 0 && (val < nonzeroMin || val > max)) {
+          errors[key] = `须为 0（关闭）或在 ${nonzeroMin}~${max} 之间`;
+          return null;
+        }
+        return val;
+      }
+      if (val < min || val > max) {
+        errors[key] = `须在 ${min}~${max} 之间`;
+        return null;
+      }
+      return val;
+    };
+
+    const rPct = parseOverride("riskPerTradePct", riskPerTradePct, "单笔风险比例", 0.25, 2.0, false);
+    const mConc = parseOverride("maxConcurrentPositions", maxConcurrentPositions, "最大同时持仓数", 1, 3, true);
+    const dcExit = parseOverride("dc_exit_period", dcExitPeriod, "反向通道平仓周期", 0, 30, true, true, 6);
+    const stretch = parseOverride("max_stretch_atr", maxStretchAtr, "防追高乖离上限", 2.0, 8.0, false);
+    const beR = parseOverride("breakeven_r", breakevenR, "保本止损触发倍数", 0.0, 3.0, false, true, 0.5);
+    const volM = parseOverride("vol_multiplier", volMultiplier, "突破放量门槛", 0.0, 2.5, false);
+
+    if (
+      rPct !== null &&
+      (Math.abs(rPct - defaultOverrides.riskPerTradePct) > 1e-9 ||
+        draft?.riskOverride?.riskPerTradePct !== undefined)
+    ) {
+      riskOverride.riskPerTradePct = rPct;
+    }
+    if (
+      mConc !== null &&
+      (mConc !== defaultOverrides.maxConcurrentPositions ||
+        draft?.riskOverride?.maxConcurrentPositions !== undefined)
+    ) {
+      riskOverride.maxConcurrentPositions = mConc;
+    }
+    if (
+      dcExit !== null &&
+      (dcExit !== defaultOverrides.dc_exit_period ||
+        draft?.fixedParamsOverride?.dc_exit_period !== undefined)
+    ) {
+      fixedParamsOverride.dc_exit_period = dcExit;
+    }
+    if (
+      stretch !== null &&
+      (Math.abs(stretch - defaultOverrides.max_stretch_atr) > 1e-9 ||
+        draft?.fixedParamsOverride?.max_stretch_atr !== undefined)
+    ) {
+      fixedParamsOverride.max_stretch_atr = stretch;
+    }
+    if (
+      beR !== null &&
+      (Math.abs(beR - defaultOverrides.breakeven_r) > 1e-9 ||
+        draft?.fixedParamsOverride?.breakeven_r !== undefined)
+    ) {
+      fixedParamsOverride.breakeven_r = beR;
+    }
+    if (
+      volM !== null &&
+      (Math.abs(volM - defaultOverrides.vol_multiplier) > 1e-9 ||
+        draft?.fixedParamsOverride?.vol_multiplier !== undefined)
+    ) {
+      fixedParamsOverride.vol_multiplier = volM;
+    }
+
+    const riskCount = Object.keys(riskOverride).length;
+    const fixedCount = Object.keys(fixedParamsOverride).length;
+    return {
+      errors,
+      riskOverride,
+      fixedParamsOverride,
+      riskCount,
+      fixedCount,
+      totalCount: riskCount + fixedCount,
+    };
+  }, [
+    riskPerTradePct,
+    maxConcurrentPositions,
+    dcExitPeriod,
+    maxStretchAtr,
+    breakevenR,
+    volMultiplier,
+    defaultOverrides,
+    draft,
+  ]);
+
   const overrideCount = Object.keys(rangeValidation.override).length;
+  const totalOverrideCount = overrideCount + sessionOverrideValidation.totalCount;
   const hasRangeError = Object.keys(rangeValidation.errors).length > 0;
+  const hasSessionOverrideError = Object.keys(sessionOverrideValidation.errors).length > 0;
   const canSubmit =
     symbols.length >= 3 &&
     !hasFieldError &&
     preview.folds >= 2 &&
     !hasRangeError &&
+    !hasSessionOverrideError &&
     !submitting;
 
   const firstFieldErrKey = Object.keys(fieldErrors)[0];
   const firstFieldErr = firstFieldErrKey ? fieldErrors[firstFieldErrKey] : "";
   const errInCollapsedAdvanced =
     !advancedOpen &&
-    Boolean(firstFieldErrKey && advancedErrorKeys.includes(firstFieldErrKey));
+    Boolean(
+      (firstFieldErrKey && advancedErrorKeys.includes(firstFieldErrKey)) ||
+        hasRangeError ||
+        hasSessionOverrideError
+    );
 
   const validationSummary =
     symbols.length < 3
@@ -280,10 +431,19 @@ export function CreateOptimizerModal({
           ? `高级设置：${firstFieldErr}`
           : firstFieldErr
         : preview.folds < 2
-          ? "WFA 折数不足 2 折，请调整回溯周期或窗口"
-          : hasRangeError
-            ? "存在无效的参数搜索区间，请检查红框项"
-            : `共 ${estimatedTrials} 组试验 · 预计 ${preview.folds} 折滚动评估`;
+          ? "WFA 折数不足 2 折"
+          : hasRangeError || hasSessionOverrideError
+            ? "高级设置中存在无效参数"
+            : `共 ${estimatedTrials} 组试验 · ${preview.folds} 折`;
+
+  const handleResetSessionOverrides = () => {
+    setRiskPerTradePct(String(defaultOverrides.riskPerTradePct));
+    setMaxConcurrentPositions(String(defaultOverrides.maxConcurrentPositions));
+    setDcExitPeriod(String(defaultOverrides.dc_exit_period));
+    setMaxStretchAtr(String(defaultOverrides.max_stretch_atr));
+    setBreakevenR(String(defaultOverrides.breakeven_r));
+    setVolMultiplier(String(defaultOverrides.vol_multiplier));
+  };
 
   const handleResetRanges = () => {
     const defaults: Record<string, { min: string; max: string }> = {};
@@ -324,6 +484,14 @@ export function CreateOptimizerModal({
         enableShort,
         initialUsdt: v.initialUsdt,
         searchSpaceOverride: overrideCount > 0 ? rangeValidation.override : undefined,
+        riskOverride:
+          sessionOverrideValidation.riskCount > 0
+            ? sessionOverrideValidation.riskOverride
+            : undefined,
+        fixedParamsOverride:
+          sessionOverrideValidation.fixedCount > 0
+            ? sessionOverrideValidation.fixedParamsOverride
+            : undefined,
         threadId,
       });
       setActiveSessionId(res.sessionId);
@@ -342,6 +510,11 @@ export function CreateOptimizerModal({
     }
   };
 
+  const tfHelp =
+    timeframe === "4h"
+      ? "4h 周期预热 35 天（向前拉取），建议最小 OOS 笔数 40、回溯 ≥18 个月。"
+      : "1h 周期预热约 9 天（向前拉取），建议最小 OOS 笔数 80。";
+
   return (
     <Dialog
       open={open}
@@ -354,68 +527,60 @@ export function CreateOptimizerModal({
         className="flex max-h-[88vh] w-[min(94vw,680px)] flex-col overflow-hidden p-0"
       >
         <DialogHeader className="mb-0 shrink-0 border-b border-line bg-elevated/40 px-5 py-4 pr-11">
-          <div className="flex items-start gap-3">
+          <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/40 bg-accent/15 text-accent-soft">
               <FlaskConical className="h-[18px] w-[18px]" />
             </div>
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
               <DialogTitle className="truncate text-[15px]">
                 {draft?.title
                   ? `微调并启动：${draft.title}`
                   : `新建「${StrategyName.S1_TREND_BREAKOUT}」优化任务`}
               </DialogTitle>
-              <DialogDescription className="text-xs">
-                80% Dev / 20% Holdout 物理隔离 · 次根开盘成交 · 硬风控锁定
-              </DialogDescription>
+              <HelpTip content="80% Dev / 20% Holdout 物理隔离，次根开盘成交，硬风控红线锁定。" />
             </div>
+            <DialogDescription className="sr-only">
+              配置标的池、回溯周期与 WFA 参数后启动防过拟合优化任务
+            </DialogDescription>
           </div>
         </DialogHeader>
 
         <DialogBody className="space-y-3.5">
-          {/* 1. 标的池卡片 */}
           <div className="rounded-lg border border-line bg-control/45 p-3.5">
-            <FuturesPoolPicker
-              value={symbols}
-              onChange={setSymbols}
-              defaultPool={meta?.defaultPool}
-            />
+            <FuturesPoolPicker value={symbols} onChange={setSymbols} />
           </div>
 
-          {/* 2. 基础周期与策略开关卡片 */}
           <div className="space-y-3 rounded-lg border border-line bg-control/45 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 pb-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-1.5">
                 <span className="text-xs font-medium text-muted">K 线周期</span>
-                <SegmentedControl<"1h" | "4h">
-                  size="sm"
-                  aria-label="选择优化 K 线周期"
-                  value={timeframe}
-                  onValueChange={(nextTf) => {
-                    setTimeframe(nextTf);
-                    setMinOosTrades((prev) => {
-                      if (nextTf === "4h" && prev === "80") return "40";
-                      if (nextTf === "1h" && prev === "40") return "80";
-                      return prev;
-                    });
-                  }}
-                  options={supportedTimeframes.map((tf) => ({
-                    value: tf,
-                    label: tf,
-                  }))}
-                />
+                <HelpTip content={tfHelp} />
               </div>
-              <span className="text-[10.5px] text-muted">
-                {timeframe === "4h"
-                  ? "预热 35 天（向前拉取）· 建议最小 OOS 笔数 40、回溯 ≥18 个月"
-                  : "预热约 9 天（向前拉取）· 建议最小 OOS 笔数 80"}
-              </span>
+              <SegmentedControl<"1h" | "4h">
+                size="sm"
+                aria-label="选择优化 K 线周期"
+                value={timeframe}
+                onValueChange={(nextTf) => {
+                  setTimeframe(nextTf);
+                  setMinOosTrades((prev) => {
+                    if (nextTf === "4h" && prev === "80") return "40";
+                    if (nextTf === "1h" && prev === "40") return "80";
+                    return prev;
+                  });
+                }}
+                options={supportedTimeframes.map((tf) => ({
+                  value: tf,
+                  label: tf,
+                }))}
+              />
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted">
-                  历史回溯月数（6~24）
-                </label>
+                <div className="flex items-center gap-1">
+                  <label className="text-xs font-medium text-muted">历史回溯月数</label>
+                  <HelpTip content="拉取历史行情的总跨度（6~24 个月），其中前 80% 为开发集，后 20% 密封为盲测锁箱。" />
+                </div>
                 <NumberInput
                   size="sm"
                   integer
@@ -432,8 +597,12 @@ export function CreateOptimizerModal({
                   <p className="text-[10.5px] text-down">{fieldErrors.lookbackMonths}</p>
                 ) : null}
               </div>
+
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted">模拟初始资金</label>
+                <div className="flex items-center gap-1">
+                  <label className="text-xs font-medium text-muted">模拟初始资金</label>
+                  <HelpTip content="优化评估账户起始本金（100~100,000 USDT）。" />
+                </div>
                 <NumberInput
                   size="sm"
                   min={100}
@@ -450,18 +619,15 @@ export function CreateOptimizerModal({
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-line/80 bg-elevated/35 px-3 py-2.5 transition-colors hover:border-line-strong">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-ink">允许做空信号</div>
-                <div className="mt-0.5 text-[10.5px] text-muted">
-                  同步评估多空双边，受资金费率拦截约束
-                </div>
+            <div className="flex items-center justify-between gap-3 rounded-md border border-line/80 bg-elevated/35 px-3 py-2.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-ink">允许做空信号</span>
+                <HelpTip content="同步评估多空双边，受资金费率拦截约束。" />
               </div>
               <Switch checked={enableShort} onCheckedChange={setEnableShort} />
-            </label>
+            </div>
           </div>
 
-          {/* 3. 实时 WFA 与算力预估条 */}
           <div
             className={cn(
               "rounded-lg border p-3",
@@ -484,11 +650,9 @@ export function CreateOptimizerModal({
                 </div>
               </div>
               <div className="rounded-md border border-line/70 bg-panel/70 px-2.5 py-2">
-                <div className="text-[10.5px] text-muted">预估折数 / 试验</div>
+                <div className="text-[10.5px] text-muted">折数 / 试验</div>
                 <div className="num mt-0.5 text-sm font-semibold text-ink">
-                  <span
-                    className={preview.folds < 2 ? "text-down" : "text-accent-soft"}
-                  >
+                  <span className={preview.folds < 2 ? "text-down" : "text-accent-soft"}>
                     {preview.folds} 折
                   </span>
                   <span className="mx-1 text-muted/60">·</span>
@@ -499,253 +663,56 @@ export function CreateOptimizerModal({
             {preview.folds < 2 ? (
               <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-down">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                WFA 滚动折数不足 2 折，请增加回溯月数或缩短 IS/OOS 窗口。
+                WFA 滚动折数不足 2 折，请增加回溯月数或缩短窗口。
               </div>
             ) : null}
           </div>
 
-          {/* 4. 高级设置折叠卡片 */}
-          <div className="overflow-hidden rounded-lg border border-line bg-control/45">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((o) => !o)}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-ink transition-colors hover:bg-hover/40"
-            >
-              <div className="flex items-center gap-2">
-                <span>高级设置：WFA 窗口与 4 维搜索区间覆写</span>
-                {overrideCount > 0 ? (
-                  <Badge variant="accent" className="num px-1.5 py-0 text-[10px]">
-                    已自定义 {overrideCount} 项
-                  </Badge>
-                ) : null}
-              </div>
-              {advancedOpen ? (
-                <ChevronDown className="h-4 w-4 text-muted" />
-              ) : (
-                <ChevronRight className="h-4 w-4 text-muted" />
-              )}
-            </button>
-
-            {advancedOpen ? (
-              <div className="space-y-4 border-t border-line p-3.5">
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">最大轮次（1~5）</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={1}
-                      max={5}
-                      invalid={Boolean(fieldErrors.maxRounds)}
-                      value={maxRounds}
-                      onValueChange={setMaxRounds}
-                    />
-                    {fieldErrors.maxRounds ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.maxRounds}</p>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">每轮试验数（8~60）</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={8}
-                      max={60}
-                      invalid={Boolean(fieldErrors.trialsPerRound)}
-                      value={trialsPerRound}
-                      onValueChange={setTrialsPerRound}
-                    />
-                    {fieldErrors.trialsPerRound ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.trialsPerRound}</p>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">最小 OOS 笔数</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={20}
-                      max={200}
-                      invalid={Boolean(fieldErrors.minOosTrades)}
-                      value={minOosTrades}
-                      onValueChange={setMinOosTrades}
-                    />
-                    {fieldErrors.minOosTrades ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.minOosTrades}</p>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">IS 窗口（天）</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={30}
-                      max={180}
-                      invalid={Boolean(fieldErrors.isDays)}
-                      value={isDays}
-                      onValueChange={setIsDays}
-                    />
-                    {fieldErrors.isDays ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.isDays}</p>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">OOS 窗口（天）</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={14}
-                      max={60}
-                      invalid={Boolean(fieldErrors.oosDays)}
-                      value={oosDays}
-                      onValueChange={setOosDays}
-                    />
-                    {fieldErrors.oosDays ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.oosDays}</p>
-                    ) : null}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-muted">IS/OOS 隔离期（0~14 天）</label>
-                    <NumberInput
-                      size="sm"
-                      integer
-                      min={0}
-                      max={14}
-                      invalid={Boolean(fieldErrors.embargoDays)}
-                      value={embargoDays}
-                      onValueChange={setEmbargoDays}
-                    />
-                    {fieldErrors.embargoDays ? (
-                      <p className="text-[10.5px] text-down">{fieldErrors.embargoDays}</p>
-                    ) : null}
-                  </div>
-                </div>
-
-                {Object.keys(specs).length > 0 ? (
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-muted">
-                        4 维白名单搜索区间（不可突破硬界，留默认即全区间搜索）
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleResetRanges}
-                        disabled={overrideCount === 0 && !hasRangeError}
-                        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted transition-colors hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-                      >
-                        <RotateCcw className="h-3 w-3" /> 恢复默认全区间
-                      </button>
-                    </div>
-
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      {Object.entries(specs).map(([key, spec]) => {
-                        const val = rangeInputs[key] ?? {
-                          min: String(spec.hardMin),
-                          max: String(spec.hardMax),
-                        };
-                        const err = rangeValidation.errors[key];
-                        const isOverridden = key in rangeValidation.override;
-                        const lo = Number(val.min);
-                        const hi = Number(val.max);
-                        const span = Math.max(1e-6, spec.hardMax - spec.hardMin);
-                        const validNum =
-                          Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo;
-                        const barLeft = validNum
-                          ? Math.max(
-                              0,
-                              Math.min(100, ((lo - spec.hardMin) / span) * 100)
-                            )
-                          : 0;
-                        const barRight = validNum
-                          ? Math.max(
-                              0,
-                              Math.min(100, ((hi - spec.hardMin) / span) * 100)
-                            )
-                          : 100;
-                        const barWidth = Math.max(4, barRight - barLeft);
-
-                        return (
-                          <div
-                            key={key}
-                            className={cn(
-                              "min-w-0 rounded-md border p-2.5 text-xs transition-colors",
-                              err
-                                ? "border-down/60 bg-down/5"
-                                : isOverridden
-                                  ? "border-accent/45 bg-accent/10"
-                                  : "border-line bg-elevated/30"
-                            )}
-                          >
-                            <div className="mb-1.5 flex items-center justify-between gap-2">
-                              <span className="truncate font-medium text-ink">
-                                {spec.label}
-                              </span>
-                              <span className="num shrink-0 text-[10px] text-muted">
-                                [{spec.hardMin}, {spec.hardMax}] · 步 {spec.step}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
-                              <NumberInput
-                                size="sm"
-                                integer={spec.isInt}
-                                min={spec.hardMin}
-                                max={spec.hardMax}
-                                step={spec.step}
-                                invalid={Boolean(err)}
-                                value={val.min}
-                                onValueChange={(v) =>
-                                  setRangeInputs((prev) => ({
-                                    ...prev,
-                                    [key]: { ...val, min: v },
-                                  }))
-                                }
-                              />
-                              <span className="text-muted">~</span>
-                              <NumberInput
-                                size="sm"
-                                integer={spec.isInt}
-                                min={spec.hardMin}
-                                max={spec.hardMax}
-                                step={spec.step}
-                                invalid={Boolean(err)}
-                                value={val.max}
-                                onValueChange={(v) =>
-                                  setRangeInputs((prev) => ({
-                                    ...prev,
-                                    [key]: { ...val, max: v },
-                                  }))
-                                }
-                              />
-                            </div>
-                            {/* 相对硬界的可视化范围条 */}
-                            <div className="relative mt-2 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
-                              <div
-                                className={cn(
-                                  "absolute top-0 h-1.5 rounded-full transition-all",
-                                  err
-                                    ? "bg-down/70"
-                                    : isOverridden
-                                      ? "bg-accent"
-                                      : "bg-muted/45"
-                                )}
-                                style={{
-                                  left: `${barLeft}%`,
-                                  width: `${Math.min(100 - barLeft, barWidth)}%`,
-                                }}
-                              />
-                            </div>
-                            {err ? (
-                              <div className="mt-1 text-[10.5px] text-down">{err}</div>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+          <CreateOptimizerAdvancedSection
+            open={advancedOpen}
+            onToggle={() => setAdvancedOpen((o) => !o)}
+            totalOverrideCount={totalOverrideCount}
+            fieldErrors={fieldErrors}
+            maxRounds={maxRounds}
+            trialsPerRound={trialsPerRound}
+            minOosTrades={minOosTrades}
+            isDays={isDays}
+            oosDays={oosDays}
+            embargoDays={embargoDays}
+            onChangeMaxRounds={setMaxRounds}
+            onChangeTrialsPerRound={setTrialsPerRound}
+            onChangeMinOosTrades={setMinOosTrades}
+            onChangeIsDays={setIsDays}
+            onChangeOosDays={setOosDays}
+            onChangeEmbargoDays={setEmbargoDays}
+            specs={specs}
+            rangeInputs={rangeInputs}
+            onChangeRangeInputs={setRangeInputs}
+            rangeErrors={rangeValidation.errors}
+            rangeOverride={rangeValidation.override}
+            overrideCount={overrideCount}
+            hasRangeError={hasRangeError}
+            onResetRanges={handleResetRanges}
+            riskPerTradePct={riskPerTradePct}
+            maxConcurrentPositions={maxConcurrentPositions}
+            dcExitPeriod={dcExitPeriod}
+            maxStretchAtr={maxStretchAtr}
+            breakevenR={breakevenR}
+            volMultiplier={volMultiplier}
+            onChangeRiskPerTradePct={setRiskPerTradePct}
+            onChangeMaxConcurrentPositions={setMaxConcurrentPositions}
+            onChangeDcExitPeriod={setDcExitPeriod}
+            onChangeMaxStretchAtr={setMaxStretchAtr}
+            onChangeBreakevenR={setBreakevenR}
+            onChangeVolMultiplier={setVolMultiplier}
+            sessionOverrideErrors={sessionOverrideValidation.errors}
+            riskOverride={sessionOverrideValidation.riskOverride}
+            fixedParamsOverride={sessionOverrideValidation.fixedParamsOverride}
+            sessionOverrideCount={sessionOverrideValidation.totalCount}
+            hasSessionOverrideError={hasSessionOverrideError}
+            onResetSessionOverrides={handleResetSessionOverrides}
+            meta={meta}
+          />
         </DialogBody>
 
         <DialogFooter className="justify-between gap-3">
@@ -770,9 +737,9 @@ export function CreateOptimizerModal({
               size="sm"
               loading={submitting}
               disabled={!canSubmit}
-              onClick={handleSubmit}
+              onClick={() => void handleSubmit()}
             >
-              <Play className="h-3.5 w-3.5" /> 启动防过拟合优化
+              <Play className="h-3.5 w-3.5" /> 启动优化
             </Button>
           </div>
         </DialogFooter>

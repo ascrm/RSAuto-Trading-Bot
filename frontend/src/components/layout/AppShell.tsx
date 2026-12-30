@@ -27,6 +27,7 @@ import { CommandMenu } from "@/components/layout/CommandMenu";
 import { KillSwitchModal } from "@/components/layout/KillSwitchModal";
 import { ConfirmActionDialog } from "@/components/optimizer/ConfirmActionDialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { eventBus } from "@/services/eventBus";
 import { switchMockMode } from "@/services/switchMockMode";
 import { wsClient } from "@/services/wsClient";
@@ -378,101 +379,122 @@ export function AppShell() {
     <div className="flex h-screen w-screen flex-row overflow-hidden bg-canvas text-ink">
       <aside className="flex w-[52px] shrink-0 select-none flex-col items-center justify-between border-r border-line bg-panel py-2.5">
         <div className="flex w-full flex-col items-center gap-3">
-          <div
-            title="QuantTerminal"
-            className="flex h-7 w-7 items-center justify-center rounded-md border border-accent/45 bg-accent/15 font-mono text-sm font-bold text-accent-soft"
-          >
-            Q
-          </div>
+          <Tooltip content="QuantTerminal" side="right">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-accent/45 bg-accent/15 font-mono text-sm font-bold text-accent-soft">
+              Q
+            </div>
+          </Tooltip>
 
           <nav className="flex w-full flex-col items-center gap-0.5">
             {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                title={label}
-                className={({ isActive }) =>
-                  cn(
-                    "relative flex w-full flex-col items-center justify-center gap-1 border-l-2 py-2.5 text-[10px] leading-none transition-colors",
-                    isActive
-                      ? "border-accent bg-accent/10 font-medium text-ink"
-                      : "border-transparent text-muted hover:bg-hover/60 hover:text-ink"
-                  )
-                }
-              >
-                <Icon className="h-[18px] w-[18px]" />
-                <span>{label}</span>
-              </NavLink>
+              <Tooltip key={to} content={label} side="right">
+                <NavLink
+                  to={to}
+                  className={({ isActive }) =>
+                    cn(
+                      "relative flex w-full flex-col items-center justify-center gap-1 border-l-2 py-2.5 text-[10px] leading-none transition-colors",
+                      isActive
+                        ? "border-accent bg-accent/10 font-medium text-ink"
+                        : "border-transparent text-muted hover:bg-hover/60 hover:text-ink"
+                    )
+                  }
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                  <span>{label}</span>
+                </NavLink>
+              </Tooltip>
             ))}
           </nav>
         </div>
 
         <div className="flex w-full flex-col items-center gap-2.5 px-1">
-          <div
-            title={isKillHalted ? `${modeInfo.label} · 已熔断停机` : `运行模式：${modeInfo.label}`}
-            className={cn(
-              "relative rounded border px-1 py-0.5 font-mono text-[9px] font-semibold leading-none tracking-tight",
-              envBadgeClass,
-              isKillHalted ? "ring-1 ring-down ring-offset-1 ring-offset-panel" : ""
-            )}
+          <Tooltip
+            content={
+              isKillHalted
+                ? `${modeInfo.label} · 已熔断停机`
+                : `运行模式：${modeInfo.label}`
+            }
+            side="right"
           >
-            {envLabel}
-          </div>
+            <div
+              className={cn(
+                "relative rounded border px-1 py-0.5 font-mono text-[9px] font-semibold leading-none tracking-tight",
+                envBadgeClass,
+                isKillHalted ? "ring-1 ring-down ring-offset-1 ring-offset-panel" : ""
+              )}
+            >
+              {envLabel}
+            </div>
+          </Tooltip>
 
-          <div
-            title={wsTooltip}
-            className="flex flex-col items-center gap-0.5 rounded px-1 py-0.5"
-          >
-            <span className={cn("h-2 w-2 rounded-full", wsDotClass)} />
-            <span className={cn("num text-[9px] leading-none", isDegraded ? "text-warn" : "text-muted")}>
-              {wsShortMs}
-            </span>
-          </div>
+          <Tooltip content={wsTooltip} side="right">
+            <div className="flex flex-col items-center gap-0.5 rounded px-1 py-0.5">
+              <span className={cn("h-2 w-2 rounded-full", wsDotClass)} />
+              <span
+                className={cn(
+                  "num text-[9px] leading-none",
+                  isDegraded ? "text-warn" : "text-muted"
+                )}
+              >
+                {wsShortMs}
+              </span>
+            </div>
+          </Tooltip>
 
-          <div
-            title={clockDriftTooltip}
-            aria-label={clockDriftTooltip}
-            className={cn(
-              "flex w-full flex-col items-center gap-0.5 rounded border px-0.5 py-1 transition-colors",
-              clockDriftBoxClass
-            )}
-          >
-            <Clock className="h-3 w-3 shrink-0" />
-            <span className="num max-w-full truncate text-[9px] font-medium leading-none">
-              {formatClockDriftShort(clockDriftMs)}
-            </span>
-          </div>
+          <Tooltip content={clockDriftTooltip} side="right" maxWidth={290}>
+            <div
+              aria-label={clockDriftTooltip}
+              className={cn(
+                "flex w-full flex-col items-center gap-0.5 rounded border px-0.5 py-1 transition-colors",
+                clockDriftBoxClass
+              )}
+            >
+              <Clock className="h-3 w-3 shrink-0" />
+              <span className="num max-w-full truncate text-[9px] font-medium leading-none">
+                {formatClockDriftShort(clockDriftMs)}
+              </span>
+            </div>
+          </Tooltip>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (isOptimizerRoute) {
-                useOptimizerStore.getState().requestChatFocus();
-              } else {
-                toggleAgentOpen();
-              }
-            }}
-            title={isOptimizerRoute ? "聚焦优化对话输入框 (Ctrl+J)" : "AI 量化审计助手 (Ctrl+J)"}
-            aria-label="AI 量化审计助手"
-            className={cn(
-              "flex h-8 w-8 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
-              agentOpen || isOptimizerRoute
-                ? "border-accent bg-accent/20 text-accent-soft"
-                : "border-line bg-elevated/60 text-muted hover:border-accent/50 hover:text-ink"
-            )}
+          <Tooltip
+            content={
+              isOptimizerRoute
+                ? "聚焦优化对话输入框 (Ctrl+J)"
+                : "AI 量化审计助手 (Ctrl+J)"
+            }
+            side="right"
           >
-            <Bot className="h-4 w-4" />
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isOptimizerRoute) {
+                  useOptimizerStore.getState().requestChatFocus();
+                } else {
+                  toggleAgentOpen();
+                }
+              }}
+              aria-label="AI 量化审计助手"
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+                agentOpen || isOptimizerRoute
+                  ? "border-accent bg-accent/20 text-accent-soft"
+                  : "border-line bg-elevated/60 text-muted hover:border-accent/50 hover:text-ink"
+              )}
+            >
+              <Bot className="h-4 w-4" />
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            onClick={() => setKillOpen(true)}
-            title="一键全平并停机"
-            aria-label="一键全平并停机"
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-down/50 bg-down/10 text-down transition-colors hover:bg-down/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-down/40"
-          >
-            <ShieldAlert className="h-4 w-4" />
-          </button>
+          <Tooltip content="一键全平并停机" side="right">
+            <button
+              type="button"
+              onClick={() => setKillOpen(true)}
+              aria-label="一键全平并停机"
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-down/50 bg-down/10 text-down transition-colors hover:bg-down/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-down/40"
+            >
+              <ShieldAlert className="h-4 w-4" />
+            </button>
+          </Tooltip>
         </div>
       </aside>
 

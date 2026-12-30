@@ -10,6 +10,7 @@ import {
 import { StrategyName } from "@/constants/strategies";
 import { NumberInput } from "@/components/ui/number-input";
 import { Switch } from "@/components/ui/switch";
+import { HelpTip, Tooltip } from "@/components/ui/tooltip";
 import { useWatchlistStore } from "@/stores/useWatchlistStore";
 import type {
   BacktestConfig,
@@ -66,7 +67,7 @@ export const backtestFormSchema = z
     // 策略一（顺势突破追踪）完整参数（15 项）
     s1EmaPeriod: numField(20, 500, "EMA 周期", true),
     s1DcEntryPeriod: numField(5, 200, "DC 入场周期", true),
-    s1DcExitPeriod: numField(2, 100, "DC 追踪周期", true),
+    s1DcExitPeriod: numField(0, 100, "DC 追踪周期", true),
     s1AtrPeriod: numField(5, 100, "ATR 周期", true),
     s1AdxPeriod: numField(5, 100, "ADX 周期", true),
     s1AdxThreshold: numField(0, 60, "ADX 阈值"),
@@ -507,7 +508,7 @@ interface ParamNumberFieldProps {
   allowNegative?: boolean;
   disabled?: boolean;
   overrideValue?: string | number;
-  title?: string;
+  help?: string;
 }
 
 function ParamNumberField({
@@ -523,17 +524,17 @@ function ParamNumberField({
   allowNegative = false,
   disabled = false,
   overrideValue,
-  title,
+  help,
 }: ParamNumberFieldProps) {
   const errMsg = errors[name]?.message;
   return (
     <div className="space-y-1">
-      <label
-        title={title}
-        className="block truncate text-[11px] font-medium text-muted"
-      >
-        {label}
-      </label>
+      <div className="flex items-center gap-1">
+        <label className="min-w-0 truncate text-[11px] font-medium text-muted">
+          {label}
+        </label>
+        {help ? <HelpTip content={help} /> : null}
+      </div>
       <Controller
         control={control}
         name={name}
@@ -624,7 +625,9 @@ export function BacktestParamsSections({
             )}
             <span>仓位与风控</span>
             {riskModified ? (
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" title="已修改默认风控参数" />
+              <Tooltip content="已修改默认风控参数">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+              </Tooltip>
             ) : null}
           </button>
           {riskModified && !isRunning ? (
@@ -679,8 +682,11 @@ export function BacktestParamsSections({
             ) : (
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className={cn("text-xs", isSpot ? "text-muted" : "text-ink")}>
+                  <span className={cn("inline-flex items-center gap-1 text-xs", isSpot ? "text-muted" : "text-ink")}>
                     允许顺势做空
+                    {isSpot ? (
+                      <HelpTip content="现货无杠杆且不可做空，已自动按 1x 仅做多回测。" />
+                    ) : null}
                   </span>
                   <Controller
                     control={control}
@@ -694,11 +700,6 @@ export function BacktestParamsSections({
                     )}
                   />
                 </div>
-                {isSpot ? (
-                  <p className="text-[10px] text-muted">
-                    现货无杠杆且不可做空，已自动按 1x 仅做多回测
-                  </p>
-                ) : null}
               </div>
             )}
 
@@ -783,12 +784,15 @@ export function BacktestParamsSections({
               step={0.05}
               allowNegative
               disabled={isRunning || isSpot}
-              title="合约预测资金费率低于该阈值时禁止做空，默认 -0.20%"
+              help="合约预测资金费率低于该阈值时禁止做空，默认 -0.20%。"
             />
 
             <div className="space-y-2 rounded-md border border-line/60 bg-canvas/50 p-2">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink">启用两级回撤熔断</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink">
+                  启用两级回撤熔断
+                  <HelpTip content="开启后按单日亏损和峰值回撤执行停机保护；关闭则完整回放整个区间信号。" />
+                </span>
                 <Controller
                   control={control}
                   name="enableDrawdownGuard"
@@ -826,9 +830,7 @@ export function BacktestParamsSections({
                     disabled={isRunning}
                   />
                 </div>
-              ) : (
-                <p className="text-[10px] text-muted">已关闭熔断，完整回放整个区间信号</p>
-              )}
+              ) : null}
             </div>
           </div>
         )}
@@ -849,7 +851,9 @@ export function BacktestParamsSections({
             )}
             <span>策略核心参数</span>
             {strategyModified ? (
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" title="已修改默认策略参数" />
+              <Tooltip content="已修改默认策略参数">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+              </Tooltip>
             ) : null}
           </button>
           {strategyModified && !isRunning ? (
@@ -874,13 +878,13 @@ export function BacktestParamsSections({
               <div className="grid grid-cols-2 gap-2">
                 <ParamNumberField control={control} errors={errors} name="s1EmaPeriod" label="EMA 周期" unit="根" min={20} max={500} step={10} integer disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s1DcEntryPeriod" label="DC 入场周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1DcExitPeriod" label="DC 追踪周期" unit="根" min={2} max={100} step={1} integer disabled={isRunning} />
+                <ParamNumberField control={control} errors={errors} name="s1DcExitPeriod" label="DC 追踪周期" unit="根" min={0} max={100} step={1} integer disabled={isRunning} help="0 表示关闭（纯 ATR 追踪止损）。" />
                 <ParamNumberField control={control} errors={errors} name="s1AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s1AdxPeriod" label="ADX 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1AdxThreshold" label="ADX 阈值" min={0} max={60} step={1} disabled={isRunning} title="0 表示关闭 ADX 过滤" />
+                <ParamNumberField control={control} errors={errors} name="s1AdxThreshold" label="ADX 阈值" min={0} max={60} step={1} disabled={isRunning} help="0 表示关闭 ADX 过滤。" />
                 <ParamNumberField control={control} errors={errors} name="s1VolMaPeriod" label="量能均线周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1VolMultiplier" label="放量倍数" unit="x" min={0} max={10} step={0.1} disabled={isRunning} title="0 表示关闭放量过滤" />
-                <ParamNumberField control={control} errors={errors} name="s1MaxStretchAtr" label="最大偏离" unit="ATR" min={0} max={30} step={0.5} disabled={isRunning} title="防追高/追空，0 表示不限制" />
+                <ParamNumberField control={control} errors={errors} name="s1VolMultiplier" label="放量倍数" unit="x" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭放量过滤。" />
+                <ParamNumberField control={control} errors={errors} name="s1MaxStretchAtr" label="最大偏离" unit="ATR" min={0} max={30} step={0.5} disabled={isRunning} help="防追高/追空，0 表示不限制。" />
               </div>
             </div>
 
@@ -893,7 +897,7 @@ export function BacktestParamsSections({
                 <ParamNumberField control={control} errors={errors} name="s1TrailingAtrMult" label="追踪回撤" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s1MinSlPct" label="最小止损" unit="%" min={0.1} max={10} step={0.1} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s1MaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1BreakevenR" label="保本触发" unit="R" min={0} max={10} step={0.1} disabled={isRunning} title="0 表示关闭保本触发" />
+                <ParamNumberField control={control} errors={errors} name="s1BreakevenR" label="保本触发" unit="R" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭保本触发。" />
                 <ParamNumberField control={control} errors={errors} name="s1CooldownHours" label="止损冷却" unit="h" min={0} max={72} step={1} disabled={isRunning} />
               </div>
             </div>
@@ -904,7 +908,7 @@ export function BacktestParamsSections({
               <div className="text-[10px] font-medium tracking-wide text-muted">公共门槛</div>
               <div className="grid grid-cols-2 gap-2">
                 <ParamNumberField control={control} errors={errors} name="s2AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2MinQuoteVolumeM" label="24h 最小成交额" unit="M" min={0} max={10000} step={5} disabled={isRunning} title="单位：百万 USDT，默认 30M" />
+                <ParamNumberField control={control} errors={errors} name="s2MinQuoteVolumeM" label="24h 最小成交额" unit="M" min={0} max={10000} step={5} disabled={isRunning} help="单位：百万 USDT，默认 30M。" />
               </div>
             </div>
 
@@ -931,9 +935,9 @@ export function BacktestParamsSections({
                 <ParamNumberField control={control} errors={errors} name="s2aMaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s2aTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s2aTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aOiExitDropPct" label="OI 回落止盈" unit="%" min={0} max={50} step={0.5} disabled={isRunning} title="0 表示关闭 OI 回落止盈" />
+                <ParamNumberField control={control} errors={errors} name="s2aOiExitDropPct" label="OI 回落止盈" unit="%" min={0} max={50} step={0.5} disabled={isRunning} help="0 表示关闭 OI 回落止盈。" />
                 <ParamNumberField control={control} errors={errors} name="s2aOiExitMinProfitPct" label="OI 止盈门槛" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} title="0 表示关闭时间止损" />
+                <ParamNumberField control={control} errors={errors} name="s2aMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" />
                 <ParamNumberField control={control} errors={errors} name="s2aTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} />
               </div>
             </div>
@@ -963,7 +967,7 @@ export function BacktestParamsSections({
                 <ParamNumberField control={control} errors={errors} name="s2bPartialRatioPct" label="分批比例" unit="%" min={10} max={90} step={5} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s2bTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s2bTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} title="0 表示关闭时间止损" />
+                <ParamNumberField control={control} errors={errors} name="s2bMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" />
                 <ParamNumberField control={control} errors={errors} name="s2bTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} />
                 <ParamNumberField control={control} errors={errors} name="s2bCooldownHours" label="止损冷却" unit="h" min={0} max={168} step={1} disabled={isRunning} />
               </div>

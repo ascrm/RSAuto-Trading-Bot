@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { startOptimizerSession } from "@/api/endpoints";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { HelpTip } from "@/components/ui/tooltip";
 import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import type { OptimizerProposal } from "@/types/agent";
 import { cn } from "@/utils/cn";
@@ -52,6 +53,8 @@ export function OptimizerProposalCard({
         enableShort: proposal.enableShort,
         initialUsdt: proposal.initialUsdt,
         searchSpaceOverride: proposal.searchSpaceOverride,
+        riskOverride: proposal.riskOverride,
+        fixedParamsOverride: proposal.fixedParamsOverride,
         threadId,
       });
       markProposalSubmitted(proposal.proposalId, res.sessionId);
@@ -89,6 +92,8 @@ export function OptimizerProposalCard({
       enableShort: proposal.enableShort,
       initialUsdt: proposal.initialUsdt,
       searchSpaceOverride: proposal.searchSpaceOverride,
+      riskOverride: proposal.riskOverride,
+      fixedParamsOverride: proposal.fixedParamsOverride,
     });
     if (!location.pathname.startsWith("/optimizer")) {
       navigate("/optimizer");
@@ -96,6 +101,7 @@ export function OptimizerProposalCard({
   };
 
   const diffs = proposal.spaceDiffs ?? [];
+  const overrideDiffs = proposal.overrideDiffs ?? [];
 
   return (
     <div className="mt-2.5 overflow-hidden rounded-xl border border-line-strong/80 bg-panel shadow-[0_4px_18px_rgba(0,0,0,0.28)]">
@@ -106,11 +112,11 @@ export function OptimizerProposalCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-soft" />
               <span className="text-[13px] font-semibold text-ink">{proposal.title}</span>
+              <HelpTip content={proposal.rationale} maxWidth={320} />
               <Badge variant={submittedSessionId ? "up" : "accent"} className="text-[10px]">
                 {submittedSessionId ? "已提交运行" : "待人工确认"}
               </Badge>
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted">{proposal.rationale}</p>
           </div>
           <div className="num shrink-0 rounded-md border border-line/70 bg-control/80 px-2.5 py-1 text-right text-[10.5px] text-muted">
             <div>
@@ -149,8 +155,11 @@ export function OptimizerProposalCard({
         </div>
 
         {diffs.length > 0 ? (
-          <div className="mt-2.5 space-y-1.5">
-            <div className="text-[11px] font-medium text-muted">搜索空间收窄对比（相对默认白名单）</div>
+          <div className="space-y-1.5 mt-2.5">
+            <div className="flex items-center gap-1 text-[11px] font-medium text-muted">
+              <span>搜索空间收窄对比</span>
+              <HelpTip content="相对默认白名单的参数搜索区间变化。" />
+            </div>
             <div className="grid gap-2 sm:grid-cols-2">
               {diffs.map((d) => {
                 const span = Math.max(1e-6, d.hardMax - d.hardMin);
@@ -186,10 +195,43 @@ export function OptimizerProposalCard({
           </div>
         ) : null}
 
+        {overrideDiffs.length > 0 ? (
+          <div className="mt-2.5 space-y-1.5">
+            <div className="flex items-center gap-1 text-[11px] font-medium text-muted">
+              <span>会话级实验覆写</span>
+              <HelpTip content="仅对本次任务生效，不修改全局实盘配置。" />
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {overrideDiffs.map((od) => (
+                <div
+                  key={od.param}
+                  className="flex items-center justify-between gap-2 rounded-md border border-accent/40 bg-accent/10 px-2.5 py-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-ink">{od.label}</div>
+                    <div className="text-[10px] text-muted">
+                      {od.group === "risk" ? "仓位风控档位" : "策略行为微调"}
+                    </div>
+                  </div>
+                  <div className="num shrink-0 font-semibold">
+                    <span className="text-muted">{od.defaultVal}</span>
+                    <span className="mx-1 text-muted/60">→</span>
+                    <span className="text-accent-soft">
+                      {od.value}
+                      {od.unit ? (od.unit === "根" || od.unit === "个" ? ` ${od.unit}` : od.unit) : ""}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2.5">
-          <span className="text-[10.5px] text-muted">
-            不会自动启动；硬风控红线与 Holdout 盲测锁箱保持锁定。
-          </span>
+          <div className="flex items-center gap-1 text-[10.5px] text-muted">
+            <span>人机确认</span>
+            <HelpTip content="不会自动启动；硬风控红线与 Holdout 盲测锁箱保持锁定。" />
+          </div>
           <div className="flex items-center gap-2">
             {submittedSessionId ? (
               <Button

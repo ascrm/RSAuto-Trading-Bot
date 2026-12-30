@@ -533,6 +533,20 @@ export async function fetchBacktestDetail(runId: string): Promise<BacktestResult
   return apiFetch<BacktestResult>(`/api/v1/backtest/history/${encodeURIComponent(runId)}`);
 }
 
+export async function deleteBacktestHistory(
+  runId: string
+): Promise<{ deleted: boolean; runId: string }> {
+  if (isMock()) {
+    const mock = await loadMockData();
+    mock.deleteMockBacktestRun(runId);
+    return { deleted: true, runId };
+  }
+  return apiFetch<{ deleted: boolean; runId: string }>(
+    `/api/v1/backtest/history/${encodeURIComponent(runId)}`,
+    { method: "DELETE" }
+  );
+}
+
 export async function syncS2Archive(
   symbol: string,
   days: number

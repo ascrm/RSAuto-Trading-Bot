@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/utils/cn";
 
 export interface SegmentedOption<T extends string> {
@@ -53,12 +54,11 @@ export function SegmentedControl<T extends string>({
             : opt.tone === "sell"
               ? "bg-down text-white font-semibold shadow-sm"
               : "bg-elevated text-ink font-medium shadow-sm ring-1 ring-white/[0.06]";
-        return (
+        const btn = (
           <button
             key={opt.value}
             type="button"
             role="tab"
-            title={opt.title}
             aria-selected={active}
             disabled={opt.disabled}
             onClick={() => onValueChange(opt.value)}
@@ -71,6 +71,13 @@ export function SegmentedControl<T extends string>({
           >
             {opt.label}
           </button>
+        );
+        return opt.title ? (
+          <Tooltip key={opt.value} content={opt.title}>
+            {btn}
+          </Tooltip>
+        ) : (
+          btn
         );
       })}
     </div>

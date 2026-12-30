@@ -4,6 +4,16 @@ import type { BacktestFormValues } from "@/components/backtest/BacktestParamsSec
 import type { S1RangeMode, S2RangeMode } from "@/components/backtest/strategyMeta";
 import type { BacktestConfig, BacktestResult } from "@/types/backtest";
 
+export interface PendingBacktestApply {
+  nonce: number;
+  config: Partial<BacktestConfig>;
+  s1RangeMode: S1RangeMode;
+  startDate: string;
+  endDate: string;
+  autoRun: boolean;
+  sourceLabel?: string;
+}
+
 interface BacktestViewState {
   result: BacktestResult | null;
   selectedTradeKey: string | null;
@@ -17,6 +27,7 @@ interface BacktestViewState {
   s2RangeMode: S2RangeMode;
   startDate: string;
   endDate: string;
+  pendingApply: PendingBacktestApply | null;
   setResult: (result: BacktestResult | null) => void;
   setSelectedTrade: (key: string | null, ts: number | null) => void;
   setLastConfig: (config: Partial<BacktestConfig> | null) => void;
@@ -30,6 +41,8 @@ interface BacktestViewState {
     startDate?: string;
     endDate?: string;
   }) => void;
+  queueApplyAndRun: (payload: Omit<PendingBacktestApply, "nonce">) => void;
+  clearPendingApply: () => void;
   clearResult: () => void;
 }
 
@@ -48,6 +61,7 @@ export const useBacktestStore = create<BacktestViewState>()(
       s2RangeMode: "7",
       startDate: "",
       endDate: "",
+      pendingApply: null,
       setResult: (result) => set({ result }),
       setSelectedTrade: (selectedTradeKey, selectedTradeTs) =>
         set({ selectedTradeKey, selectedTradeTs }),
@@ -57,6 +71,11 @@ export const useBacktestStore = create<BacktestViewState>()(
       setStrategyParamsOpen: (strategyParamsOpen) => set({ strategyParamsOpen }),
       setPanelCollapsed: (panelCollapsed) => set({ panelCollapsed }),
       setRangeDraft: (patch) => set((state) => ({ ...state, ...patch })),
+      queueApplyAndRun: (payload) =>
+        set({
+          pendingApply: { ...payload, nonce: Date.now() },
+        }),
+      clearPendingApply: () => set({ pendingApply: null }),
       clearResult: () =>
         set({ result: null, selectedTradeKey: null, selectedTradeTs: null }),
     }),

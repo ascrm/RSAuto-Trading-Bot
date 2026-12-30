@@ -435,6 +435,23 @@ export function getMockOptimizerMeta(): OptimizerMetaResponse {
     activeS1ProfileId: mockActiveProfileId,
     activeS1ProfileStatus: mockActiveProfileId ? "ACTIVE" : "DEFAULT",
     activeS1Params: { ...mockActiveS1Params },
+    defaultS1Params: {
+      ema_period: 200,
+      dc_entry_period: 20,
+      dc_exit_period: 0,
+      atr_period: 14,
+      adx_period: 14,
+      adx_threshold: 20,
+      vol_ma_period: 20,
+      vol_multiplier: 1.2,
+      max_stretch_atr: 8.0,
+      init_sl_atr_mult: 2.0,
+      min_sl_pct: 1.5,
+      max_sl_pct: 8.0,
+      breakeven_r: 1.5,
+      trailing_atr_mult: 2.5,
+      cooldown_hours: 4.0,
+    },
     defaultPool: ["ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "SUIUSDT"],
   };
 }

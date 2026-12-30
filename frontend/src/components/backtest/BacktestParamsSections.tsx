@@ -39,11 +39,7 @@ export const backtestFormSchema = z
       .int("K 线根数须为整数")
       .min(220, "K 线根数须在 220–5000 之间")
       .max(5000, "K 线根数须在 220–5000 之间"),
-    days: z.coerce
-      .number({ invalid_type_error: "请输入有效数字" })
-      .int("回测天数须为整数")
-      .min(2, "回测天数须在 2–180 之间")
-      .max(180, "回测天数须在 2–180 之间"),
+    days: z.coerce.number().catch(7),
     startDate: z.string().optional(),
     endDate: z.string().optional(),
 
@@ -162,6 +158,13 @@ export const backtestFormSchema = z
       }
     }
     if (data.strategy === "s2_oi_funding") {
+      if (!Number.isInteger(data.days) || data.days < 2 || data.days > 180) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["days"],
+          message: "回测天数须在 2–180 之间",
+        });
+      }
       if (data.timeframe === "1d") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -380,7 +383,7 @@ export function buildDefaultBacktestFormValues(
     market: (lastConfig?.market as MarketType | undefined) ?? "futures",
     timeframe,
     limit: lastConfig?.limit ?? 720,
-    days: lastConfig?.days ?? 7,
+    days: Math.min(180, Math.max(2, Math.round(Number(lastConfig?.days) || 7))),
     startDate,
     endDate,
     ...buildDefaultRiskFormPatch(lastConfig),

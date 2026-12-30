@@ -341,7 +341,7 @@ export function BacktestAiPanel({
               <Sparkles className="h-4 w-4" />
             </div>
             <p className="max-w-[240px] text-xs leading-relaxed text-muted">
-              我会直接读取你左侧的参数和主图结果，只改已解锁的参数，用大白话告诉你怎么赚得更稳。
+              我会读取你左侧的参数和已解锁项，按前 60% 调参、后 40% 未见行情自动验卷，用大白话给你对比结果。
             </p>
             <div className="flex w-full max-w-[260px] flex-col gap-1.5">
               {STARTER_PROMPTS.map((item) => (

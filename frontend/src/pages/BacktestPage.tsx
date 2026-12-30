@@ -6,7 +6,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LogicalRange, MouseEventParams, Time } from "lightweight-charts";
 import {
   AlertTriangle,
-  Layers,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
@@ -36,6 +35,7 @@ import {
   type S2Timeframe,
 } from "@/components/backtest/BacktestConfigSidebar";
 import { BacktestHistoryPanel } from "@/components/backtest/BacktestHistoryPanel";
+import { BacktestMultiEvalPanel } from "@/components/backtest/BacktestMultiEvalPanel";
 import {
   RISK_FIELD_KEYS,
   S1_ALL_SNAKE_KEYS,
@@ -60,7 +60,6 @@ import {
   DEFAULT_BT_INDICATORS,
   type BacktestBottomTab,
 } from "@/components/backtest/BacktestResultWorkspace";
-import { MultiSymbolEvalModal } from "@/components/backtest/MultiSymbolEvalModal";
 import {
   getBacktestStrategyName,
   normalizeBacktestStrategyId,
@@ -180,6 +179,7 @@ export function BacktestPage() {
   const rightPanelTab = useBacktestStore((s) => s.rightPanelTab);
   const unlockedS1Params = useBacktestStore((s) => s.unlockedS1Params);
   const unlockedS2Params = useBacktestStore((s) => s.unlockedS2Params);
+  const multiEvalResult = useBacktestStore((s) => s.multiEvalResult);
   const s1RangeMode = useBacktestStore((s) => s.s1RangeMode);
   const s2RangeMode = useBacktestStore((s) => s.s2RangeMode);
   const storedStartDate = useBacktestStore((s) => s.startDate);
@@ -203,7 +203,6 @@ export function BacktestPage() {
 
   const [pendingDeleteItem, setPendingDeleteItem] = useState<BacktestHistoryItem | null>(null);
   const [deletingHistory, setDeletingHistory] = useState(false);
-  const [multiEvalOpen, setMultiEvalOpen] = useState(false);
   const [applyPresetPayload, setApplyPresetPayload] = useState<ApplyPresetPayload | null>(null);
   const [bottomTab, setBottomTab] = useState<BacktestBottomTab>("trades");
   const [isRunning, setIsRunning] = useState(false);
@@ -278,12 +277,22 @@ export function BacktestPage() {
   const runtimeMode = String(optMetaQuery.data?.mode ?? "PAPER").toUpperCase();
   const isLiveMode = runtimeMode === "LIVE";
 
+  const initialFormDefaults = useMemo<BacktestFormValues>(() => {
+    const draft = useBacktestStore.getState().formDraft ?? {};
+    const merged: BacktestFormValues = {
+      ...buildDefaultBacktestFormValues(lastConfig, storedStartDate, storedEndDate),
+      ...draft,
+    };
+    return {
+      ...merged,
+      days: Math.min(180, Math.max(2, Math.round(Number(merged.days) || 7))),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const form = useForm<BacktestFormValues>({
     resolver: zodResolver(backtestFormSchema),
-    defaultValues: {
-      ...buildDefaultBacktestFormValues(lastConfig, storedStartDate, storedEndDate),
-      ...(useBacktestStore.getState().formDraft ?? {}),
-    },
+    defaultValues: initialFormDefaults,
   });
 
   useEffect(() => {
@@ -609,7 +618,7 @@ export function BacktestPage() {
         market: effectiveMarket,
         timeframe: effectiveTf,
         limit,
-        days: values.days,
+        days: resolveActiveDays(values, effS1Mode, effS2Mode),
         initialUsdt: values.initialUsdt,
         feeRate: toDec(values.feeRatePct).div(100).toNumber(),
         slippageRate: toDec(values.slippageRatePct).div(100).toNumber(),
@@ -924,7 +933,7 @@ export function BacktestPage() {
         symbol: resolved.symbol,
         market: effMarket,
         timeframe: nextTf,
-        days: action.days || cur.days,
+        days: Math.min(180, Math.max(2, Math.round(Number(action.days || cur.days) || 7))),
         enableShort: action.enableShort ?? cur.enableShort,
         enable2a: action.enable2a ?? cur.enable2a,
         enable2b: action.enable2b ?? cur.enable2b,
@@ -1177,9 +1186,22 @@ export function BacktestPage() {
   }, [klineHandle, equityHandle]);
 
   const workbenchContext = useMemo<Record<string, unknown>>(() => {
+    const splitEnabled = activeDays >= 10;
+    const trainDays = splitEnabled
+      ? Math.max(6, Math.floor((activeDays * 60) / 100))
+      : activeDays;
+    const examDays = splitEnabled ? activeDays - trainDays : 0;
+    const splitCutoffMs = splitEnabled
+      ? Date.now() - examDays * 86_400_000
+      : Number.POSITIVE_INFINITY;
     const worstLosses = result?.trades
       ? result.trades
-          .filter((t) => typeof t.pnl === "number" && t.pnl < 0)
+          .filter(
+            (t) =>
+              typeof t.pnl === "number" &&
+              t.pnl < 0 &&
+              t.ts <= splitCutoffMs
+          )
           .sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))
           .slice(0, 5)
           .map((t) => ({
@@ -1234,7 +1256,7 @@ export function BacktestPage() {
     return allSnakeKeys.filter((k) => s.has(k)).length;
   }, [allSnakeKeys, unlockedParams]);
 
-  const contextSummary = `${normalizeBinanceSymbol(allValues.symbol) || "--"} · ${allValues.timeframe} · ${activeDays}d · AI 可调 ${unlockedCount}/${allSnakeKeys.length}`;
+  const contextSummary = `${normalizeBinanceSymbol(allValues.symbol) || "--"} · ${allValues.timeframe} · ${activeDays}d${activeDays >= 10 ? " · 六四验卷" : ""} · AI 可调 ${unlockedCount}/${allSnakeKeys.length}`;
 
   const defaultMultiSymbols = useMemo(() => {
     const cur = normalizeBinanceSymbol(allValues.symbol);
@@ -1267,10 +1289,12 @@ export function BacktestPage() {
     form.getValues("timeframe")) as KLineInterval;
   const historyItems = historyQuery.data ?? [];
   const profileItems = profilesQuery.data ?? [];
+  const multiEvalCount = multiEvalResult?.items.length ?? 0;
   const recentThree = historyItems.slice(0, 3);
 
   const rightTabs: Array<{ id: BacktestRightTab; label: string; count?: number }> = [
     { id: "ai", label: "AI 调参" },
+    { id: "multi", label: "验算", count: multiEvalCount > 0 ? multiEvalCount : undefined },
     { id: "history", label: "历史", count: historyItems.length },
     { id: "presets", label: "方案", count: profileItems.length },
   ];
@@ -1406,18 +1430,6 @@ export function BacktestPage() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <Tooltip content="用当前参数横测多个永续币种">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => setMultiEvalOpen(true)}
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">多币种验算</span>
-              </Button>
-            </Tooltip>
-
             <Tooltip
               content={
                 isLiveMode
@@ -1510,7 +1522,7 @@ export function BacktestPage() {
         />
       ) : null}
 
-      {/* 右侧可拖拽三标签面板：AI 调参 / 历史 / 方案 */}
+      {/* 右侧可拖拽四标签面板：AI 调参 / 验算 / 历史 / 方案 */}
       <div
         aria-hidden={!rightPanelOpen}
         inert={!rightPanelOpen}
@@ -1527,7 +1539,7 @@ export function BacktestPage() {
           style={{ width: effectiveRightWidth }}
           className="flex h-full shrink-0 flex-col overflow-hidden"
         >
-          <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2">
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-1.5">
             <div className="flex items-center gap-0.5">
               {rightTabs.map((tab) => {
                 const active = rightPanelTab === tab.id;
@@ -1537,7 +1549,7 @@ export function BacktestPage() {
                     type="button"
                     onClick={() => setRightPanelTab(tab.id)}
                     className={cn(
-                      "inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
+                      "inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors",
                       active
                         ? "bg-accent/15 text-accent-soft"
                         : "text-muted hover:bg-hover/60 hover:text-ink"
@@ -1576,6 +1588,15 @@ export function BacktestPage() {
                 onPreviewInChart={handlePreviewActionInChart}
                 onOpenApplyModal={handleOpenActionApplyModal}
               />
+            ) : rightPanelTab === "multi" ? (
+              <BacktestMultiEvalPanel
+                baseConfig={buildCurrentBacktestConfig()}
+                days={activeDays}
+                activeSymbol={chartSymbol}
+                isChartRunning={isRunning}
+                defaultSymbols={defaultMultiSymbols}
+                onSelectSymbol={handleSelectMultiSymbol}
+              />
             ) : rightPanelTab === "history" ? (
               <BacktestHistoryPanel
                 hideHeader
@@ -1598,15 +1619,6 @@ export function BacktestPage() {
           </div>
         </div>
       </div>
-
-      <MultiSymbolEvalModal
-        open={multiEvalOpen}
-        onOpenChange={setMultiEvalOpen}
-        baseConfig={buildCurrentBacktestConfig()}
-        days={activeDays}
-        initialSymbols={defaultMultiSymbols}
-        onSelectSymbol={handleSelectMultiSymbol}
-      />
 
       <ApplyPresetModal
         open={applyPresetPayload !== null}

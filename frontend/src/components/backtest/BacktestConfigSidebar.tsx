@@ -186,6 +186,13 @@ export function BacktestConfigSidebar({
                         nextStrat === "s2_oi_funding" ? "15m" : "1h",
                         { shouldValidate: true }
                       );
+                      if (nextStrat === "s2_oi_funding") {
+                        setValue(
+                          "days",
+                          s2RangeMode === "custom" ? 14 : Number(s2RangeMode) || 7,
+                          { shouldValidate: true }
+                        );
+                      }
                     }
                   }}
                 >

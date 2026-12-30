@@ -1024,11 +1024,33 @@ export async function streamAgentChatMessage(
         winRatePct: 46.2,
         tradeCount: 28,
       },
+      splitValidation:
+        days >= 10
+          ? {
+              enabled: true,
+              trainDays: Math.max(6, Math.floor((days * 60) / 100)),
+              examDays: days - Math.max(6, Math.floor((days * 60) / 100)),
+              trainMetrics: {
+                totalReturnPct: 14.6,
+                maxDrawdownPct: 9.8,
+                profitFactor: 1.48,
+                winRatePct: 46.2,
+                tradeCount: 19,
+              },
+              examMetrics: {
+                totalReturnPct: 5.8,
+                maxDrawdownPct: 4.3,
+                profitFactor: 1.32,
+                winRatePct: 44.4,
+                tradeCount: 9,
+              },
+            }
+          : null,
       createdAtTs: now,
     };
     onEvent({ event: "param_action", data: { paramAction } });
 
-    const content = `### 结论\n当前为离线演示模式，模拟测算有一套更稳的调参思路（收益 **+14.6%**，最大回撤 **9.8%**）。\n\n### 改动方案\n- 按下方卡片微调已解锁的趋势与止盈参数。\n\n### 为什么这样改\n稍微放宽追踪止盈回撤空间、抬高入场强弱门槛，可以少吃震荡里的来回止损，让大行情多跑一段。`;
+    const content = `### 结论\n当前为离线演示模式，练习期收益 **+14.6%**，近 40% 未见行情考卷收益 **+5.8%**（回撤 **4.3%**），整体表现平稳。\n\n### 改动方案\n- 按下方卡片微调已解锁的趋势与止盈参数。\n\n### 为什么这样改\n稍微放宽追踪止盈回撤空间、抬高入场强弱门槛，可以少吃震荡里的来回止损，让大行情多跑一段。`;
     let acc = "";
     for (let i = 0; i < content.length; i += 14) {
       await wait(20);

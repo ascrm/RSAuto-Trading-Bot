@@ -11,6 +11,25 @@ export interface ParamDiffItem {
   newVal: number;
 }
 
+export interface SplitMetricsSnapshot {
+  totalReturnPct?: number;
+  buyAndHoldPct?: number;
+  maxDrawdownPct?: number;
+  profitFactor?: number;
+  winRatePct?: number;
+  tradeCount?: number;
+  closedTrades?: number;
+  finalEquity?: number;
+}
+
+export interface SplitValidationSummary {
+  enabled: boolean;
+  trainDays: number;
+  examDays: number;
+  trainMetrics?: SplitMetricsSnapshot | null;
+  examMetrics?: SplitMetricsSnapshot | null;
+}
+
 export interface ParamActionProposal {
   actionId: string;
   title: string;
@@ -27,6 +46,7 @@ export interface ParamActionProposal {
   paramDiffs?: ParamDiffItem[];
   riskOverrides?: Record<string, number | boolean> | null;
   metrics?: Record<string, number> | null;
+  splitValidation?: SplitValidationSummary | null;
   createdAtTs: number;
 }
 

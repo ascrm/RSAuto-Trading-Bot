@@ -2,9 +2,13 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { BacktestFormValues } from "@/components/backtest/BacktestParamsSections";
 import type { S1RangeMode, S2RangeMode } from "@/components/backtest/strategyMeta";
-import type { BacktestConfig, BacktestResult } from "@/types/backtest";
+import type {
+  BacktestConfig,
+  BacktestResult,
+  MultiSymbolBacktestResponse,
+} from "@/types/backtest";
 
-export type BacktestRightTab = "ai" | "history" | "presets";
+export type BacktestRightTab = "ai" | "multi" | "history" | "presets";
 
 export const DEFAULT_UNLOCKED_S1_KEYS = [
   "dc_entry_period",
@@ -46,6 +50,8 @@ interface BacktestViewState {
   rightPanelTab: BacktestRightTab;
   unlockedS1Params: string[];
   unlockedS2Params: string[];
+  multiEvalSymbols: string[];
+  multiEvalResult: MultiSymbolBacktestResponse | null;
   aiFocusNonce: number;
   s1RangeMode: S1RangeMode;
   s2RangeMode: S2RangeMode;
@@ -63,6 +69,8 @@ interface BacktestViewState {
   setRightPanelTab: (tab: BacktestRightTab) => void;
   toggleParamUnlock: (strategy: "s1" | "s2", key: string) => void;
   setUnlockedParams: (strategy: "s1" | "s2", keys: string[]) => void;
+  setMultiEvalSymbols: (symbols: string[]) => void;
+  setMultiEvalResult: (result: MultiSymbolBacktestResponse | null) => void;
   requestAiFocus: () => void;
   setRangeDraft: (patch: {
     s1RangeMode?: S1RangeMode;
@@ -90,6 +98,8 @@ export const useBacktestStore = create<BacktestViewState>()(
       rightPanelTab: "ai",
       unlockedS1Params: DEFAULT_UNLOCKED_S1_KEYS,
       unlockedS2Params: DEFAULT_UNLOCKED_S2_KEYS,
+      multiEvalSymbols: [],
+      multiEvalResult: null,
       aiFocusNonce: 0,
       s1RangeMode: "30d",
       s2RangeMode: "7",
@@ -121,6 +131,8 @@ export const useBacktestStore = create<BacktestViewState>()(
             ? { unlockedS2Params: [...keys] }
             : { unlockedS1Params: [...keys] }
         ),
+      setMultiEvalSymbols: (multiEvalSymbols) => set({ multiEvalSymbols }),
+      setMultiEvalResult: (multiEvalResult) => set({ multiEvalResult }),
       requestAiFocus: () => set({ aiFocusNonce: Date.now() }),
       setRangeDraft: (patch) => set((state) => ({ ...state, ...patch })),
       queueApplyAndRun: (payload) =>
@@ -143,6 +155,7 @@ export const useBacktestStore = create<BacktestViewState>()(
         rightPanelTab: state.rightPanelTab,
         unlockedS1Params: state.unlockedS1Params,
         unlockedS2Params: state.unlockedS2Params,
+        multiEvalSymbols: state.multiEvalSymbols,
         s1RangeMode: state.s1RangeMode,
         s2RangeMode: state.s2RangeMode,
         startDate: state.startDate,

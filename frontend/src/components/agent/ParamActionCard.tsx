@@ -8,10 +8,84 @@ import { ConfirmActionDialog } from "@/components/ui/confirm-action-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/tooltip";
-import type { ParamActionProposal } from "@/types/agent";
+import type { ParamActionProposal, SplitMetricsSnapshot } from "@/types/agent";
 import { cn } from "@/utils/cn";
 import { formatPct, formatStrategyName, pnlColorClass } from "@/utils/format";
 import { applyParamActionToBacktest } from "@/utils/optimizerToBacktest";
+
+function SplitMetricRow({
+  label,
+  m,
+  highlight,
+  statusBadge,
+}: {
+  label: string;
+  m: SplitMetricsSnapshot;
+  highlight?: boolean;
+  statusBadge?: { text: string; variant: "up" | "down" | "muted" };
+}) {
+  const trades =
+    typeof m.tradeCount === "number"
+      ? m.tradeCount
+      : typeof m.closedTrades === "number"
+        ? m.closedTrades
+        : null;
+  return (
+    <div
+      className={cn(
+        "rounded-md border px-2.5 py-2 text-[11px]",
+        highlight
+          ? "border-accent/40 bg-accent/10"
+          : "border-line/70 bg-control/80"
+      )}
+    >
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className={cn("text-[10.5px] font-medium", highlight ? "text-ink" : "text-muted")}>
+          {label}
+        </span>
+        {statusBadge ? (
+          <Badge variant={statusBadge.variant} className="px-1.5 py-0 text-[9.5px]">
+            {statusBadge.text}
+          </Badge>
+        ) : null}
+      </div>
+      <div className="grid grid-cols-5 gap-1.5">
+        <div>
+          <div className="text-[9.5px] text-muted">收益</div>
+          <div className={cn("num font-semibold", pnlColorClass(m.totalReturnPct))}>
+            {typeof m.totalReturnPct === "number" ? formatPct(m.totalReturnPct) : "--"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-muted">回撤</div>
+          <div className="num font-semibold text-down">
+            {typeof m.maxDrawdownPct === "number"
+              ? `-${Math.abs(m.maxDrawdownPct).toFixed(2)}%`
+              : "--"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-muted">胜率</div>
+          <div className="num font-semibold text-ink">
+            {typeof m.winRatePct === "number" ? `${m.winRatePct.toFixed(1)}%` : "--"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-muted">盈亏比</div>
+          <div className="num font-semibold text-ink">
+            {typeof m.profitFactor === "number" ? m.profitFactor.toFixed(2) : "--"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-muted">笔数</div>
+          <div className="num font-semibold text-ink">
+            {trades !== null ? trades : "--"}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function ParamActionCard({
   action,
@@ -129,7 +203,29 @@ export function ParamActionCard({
           </span>
         </div>
 
-        {metrics && Object.keys(metrics).length > 0 ? (
+        {action.splitValidation?.enabled &&
+        action.splitValidation.trainMetrics &&
+        action.splitValidation.examMetrics ? (
+          <div className="mt-2.5 space-y-1.5">
+            <SplitMetricRow
+              label={`练习期 · 前 ${action.splitValidation.trainDays} 天`}
+              m={action.splitValidation.trainMetrics}
+            />
+            <SplitMetricRow
+              highlight
+              label={`考卷 · 近 ${action.splitValidation.examDays} 天未见`}
+              m={action.splitValidation.examMetrics}
+              statusBadge={(() => {
+                const em = action.splitValidation!.examMetrics!;
+                const t = Number(em.tradeCount ?? em.closedTrades ?? 0);
+                const r = Number(em.totalReturnPct ?? 0);
+                if (t === 0) return { text: "考卷无信号", variant: "muted" as const };
+                if (r > 0) return { text: "考卷盈利", variant: "up" as const };
+                return { text: "考卷亏损", variant: "down" as const };
+              })()}
+            />
+          </div>
+        ) : metrics && Object.keys(metrics).length > 0 ? (
           <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-md border border-line/70 bg-control/80 px-2.5 py-2 text-[11px] sm:grid-cols-5">
             <div>
               <div className="text-[10px] text-muted">总收益</div>

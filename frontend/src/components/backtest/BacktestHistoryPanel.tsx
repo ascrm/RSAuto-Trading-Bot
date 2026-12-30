@@ -68,7 +68,7 @@ export function BacktestHistoryPanel({
   const virtualizer = useVirtualizer({
     count: filtered.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 68,
+    estimateSize: () => 74,
     overscan: 8,
   });
 
@@ -193,14 +193,29 @@ export function BacktestHistoryPanel({
                           {item.timeframe}
                         </span>
                       </div>
-                      <span
-                        className={cn(
-                          "num shrink-0 text-sm font-semibold",
-                          pnlColorClass(item.metrics.totalReturnPct)
-                        )}
-                      >
-                        {formatPct(item.metrics.totalReturnPct)}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "num text-sm font-semibold",
+                            pnlColorClass(item.metrics.totalReturnPct)
+                          )}
+                        >
+                          {formatPct(item.metrics.totalReturnPct)}
+                        </span>
+                        <Tooltip content="删除此历史记录">
+                          <button
+                            type="button"
+                            aria-label="删除历史记录"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRequestDelete(item);
+                            }}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded border border-line/70 bg-control text-muted transition-colors hover:border-down/50 hover:bg-down/10 hover:text-down"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </Tooltip>
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
@@ -210,35 +225,19 @@ export function BacktestHistoryPanel({
                         <span className="num">
                           -{Math.abs(item.metrics.maxDrawdownPct).toFixed(2)}%
                         </span>
+                        {" · "}
+                        <span className="num">{formatTime(item.createdAtTs)}</span>
                       </span>
-                      <span className="num shrink-0 group-hover:hidden group-focus-within:hidden">
-                        {formatTime(item.createdAtTs)}
-                      </span>
-                      <div className="hidden shrink-0 items-center gap-1 group-hover:flex group-focus-within:flex">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPrefillConfig(item);
-                          }}
-                          className="rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft transition-colors hover:bg-accent/25"
-                        >
-                          回填参数
-                        </button>
-                        <Tooltip content="删除此历史记录">
-                          <button
-                            type="button"
-                            aria-label="删除历史记录"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRequestDelete(item);
-                            }}
-                            className="inline-flex h-5 w-5 items-center justify-center rounded border border-line bg-control text-muted transition-colors hover:border-down/50 hover:bg-down/10 hover:text-down"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </Tooltip>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPrefillConfig(item);
+                        }}
+                        className="shrink-0 rounded border border-accent/40 bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft transition-colors hover:bg-accent/25"
+                      >
+                        回填
+                      </button>
                     </div>
                   </div>
                 </div>

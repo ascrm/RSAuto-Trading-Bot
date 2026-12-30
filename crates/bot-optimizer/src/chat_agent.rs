@@ -40,17 +40,71 @@ const CHAT_SYSTEM_PROMPT: &str = r#"你是交易员的实战量化调参助手�
 
 严格要求：
 1. **禁用术语与英文参数名**：回复给用户的正文中，严禁出现英文参数字段名（如 dc_entry_period、adx_threshold、init_sl_atr_mult 等），也严禁堆砌学术词（如 WFA、t检验、Sortino、Calmar、参数高原、盲测锁箱、OOS、IS、PF、Expectancy）。统一使用中文大白话，例如「突破周期」「趋势强弱门槛」「初始止损」「追踪止盈」「盈亏比」「最大回撤」「胜率」「净赚/净亏」。
-2. **固定三段式结构**（每次调参建议必须严格按这三段输出，简洁直给，不写废话）：
+2. **六四切分防作弊**：当回测天数 ≥ 10 天时，后端会自动切为「前 60% 练习期 + 近 40% 考卷期」。
+   - 你调用 `run_backtest_batch` 和 `run_multi_symbol_check` 时，后端**强制只跑前 60% 练习期**，近 40% 考卷期对你完全隐藏。
+   - 你调用 `propose_param_action` 交方案卡片时，后端会自动拿你的参数去跑**近 40% 未见考卷**，并返回练习期和考卷期两份真实成绩。
+   - **严禁根据考卷成绩反复改参刷分**（本轮最多交 2 次方案卡片）；无论考卷盈利还是亏损，都必须如实同时汇报练习期和考卷期结果，由用户决定是否采用。
+3. **固定三段式结构**（每次调参建议必须严格按这三段输出，简洁直给，不写废话）：
    ### 结论
-   一句话说清楚：有没有优化空间、收益和回撤能从多少变成多少（或为什么建议先不动）。
+   一句话说清楚：练习期和近 40% 考卷期分别赚还是亏、值不值得采用（或为什么建议先不动）。
    ### 改动方案
-   用简洁的中文列表或小表格列出准备调整的中文参数名「旧值 → 新值」，以及实测对比数据（收益率 / 最大回撤 / 胜率 / 盈亏比 / 交易笔数）。
+   用简洁的中文列表或小表格列出准备调整的中文参数名「旧值 → 新值」，以及练习期与考卷期的对比数据（收益率 / 最大回撤 / 胜率 / 盈亏比 / 交易笔数）。
    ### 为什么这样改
    结合亏损最惨的几笔单子或行情节奏，用 2~3 句大白话讲清楚原因。如果发现真正的问题出在某个**已锁定**的参数上，在这里顺口提醒用户「左侧 XX 目前是锁住的，如果你愿意解锁我可以再帮你试」。
-3. **严守参数锁**：工作台上下文 `workbench.unlockedParams` 列出了用户允许你改的参数。调用 `run_backtest_batch` 或 `propose_param_action` 时**只传已解锁的参数**（后端也会强制拦截任何未解锁的修改）。
-4. **实测为准，禁止编造**：必须先调用工具跑真实回测拿到数据再回答。得出更优方案后，**务必调用 `propose_param_action`** 生成交互方案卡片（卡片自带「主图预览」和「启用到模拟盘」按钮）。如果用户想看其他币种表现，调用 `run_multi_symbol_check`。
-5. **风险提示克制**：仅在交易笔数太少（<15笔）、最大回撤过大（>25%）或手续费滑点吃掉太多利润时用一句白话提醒即可，不要说教。
-6. **严禁越权**：所有启用到模拟盘或实盘的操作都必须由用户点击卡片按钮确认。"#;
+4. **严守参数锁**：工作台上下文 `workbench.unlockedParams` 列出了用户允许你改的参数。调用 `run_backtest_batch`、`run_multi_symbol_check` 或 `propose_param_action` 时**只传已解锁的参数**（后端也会强制拦截任何未解锁的修改）。
+5. **实测为准，禁止编造**：必须先调用工具跑真实回测拿到数据再回答。得出更优方案后，**务必调用 `propose_param_action`** 生成交互方案卡片（卡片自带「主图预览」和「启用到模拟盘」按钮）。如果用户想看其他币种表现，调用 `run_multi_symbol_check`。
+6. **风险提示克制**：仅在交易笔数太少（<15笔）、最大回撤过大（>25%）或手续费滑点吃掉太多利润时用一句白话提醒即可，不要说教。
+7. **严禁越权**：所有启用到模拟盘或实盘的操作都必须由用户点击卡片按钮确认。"#;
+
+struct SplitWindow {
+    enabled: bool,
+    train_days: i64,
+    exam_days: i64,
+    total_start_ms: i64,
+    split_ms: i64,
+    end_ms: i64,
+}
+
+fn compute_split_window(days: i64, step_ms: i64) -> SplitWindow {
+    let safe_step = step_ms.max(60_000);
+    let end_ms = (now_ms() / safe_step) * safe_step;
+    let total_start_ms = end_ms - days * 86_400_000;
+    if days >= 10 {
+        let train_days = ((days * 60) / 100).max(6);
+        let exam_days = days - train_days;
+        let split_ms = total_start_ms + train_days * 86_400_000;
+        SplitWindow {
+            enabled: true,
+            train_days,
+            exam_days,
+            total_start_ms,
+            split_ms,
+            end_ms,
+        }
+    } else {
+        SplitWindow {
+            enabled: false,
+            train_days: days,
+            exam_days: 0,
+            total_start_ms,
+            split_ms: end_ms,
+            end_ms,
+        }
+    }
+}
+
+fn backtest_metrics_summary(out: &bot_core::BacktestOutput) -> Value {
+    json!({
+        "totalReturnPct": out.summary.total_return_pct,
+        "buyAndHoldPct": out.summary.buy_and_hold_pct,
+        "maxDrawdownPct": out.summary.max_drawdown_pct,
+        "profitFactor": out.summary.profit_factor,
+        "winRatePct": out.summary.win_rate_pct,
+        "tradeCount": out.summary.trade_count,
+        "closedTrades": out.summary.closed_trades,
+        "finalEquity": out.summary.final_equity,
+    })
+}
 
 fn camel_to_snake_key(raw: &str) -> String {
     match raw {
@@ -914,18 +968,36 @@ impl QuantChatAgent {
             }
         }
 
-        let end_ms = now_ms();
-        let eval_start = end_ms - days * 86_400_000;
+        let win = compute_split_window(days, step_ms);
         let warmup_ms = if is_s2 {
             ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
         } else {
             220 * step_ms
         };
-        let load_start = eval_start - warmup_ms;
+        let load_start = win.total_start_ms - warmup_ms;
 
-        let (candles, oi, ratio, funding) = self
-            .load_symbol_dataset(&symbol, &market, &timeframe, step_ms, load_start, end_ms, days, is_s2)
+        let (mut candles, mut oi, mut ratio, mut funding) = self
+            .load_symbol_dataset(
+                &symbol,
+                &market,
+                &timeframe,
+                step_ms,
+                load_start,
+                win.split_ms,
+                win.train_days,
+                is_s2,
+            )
             .await?;
+        candles.retain(|b| b.ts + step_ms <= win.split_ms);
+        oi.retain(|p| p.ts <= win.split_ms);
+        ratio.retain(|p| p.ts <= win.split_ms);
+        funding.retain(|p| p.ts <= win.split_ms);
+        if candles.len() < 80 {
+            return Err(format!(
+                "{symbol} {timeframe} 练习期可用 K 线不足（当前 {} 根），请拉长回测天数",
+                candles.len()
+            ));
+        }
 
         let (base_s1, base_s2) = self.resolve_base_params(is_s2, &cfg, workbench).await;
 
@@ -935,7 +1007,7 @@ impl QuantChatAgent {
         let tf_c = timeframe.clone();
         let mkt_c = market.clone();
         let sub_c = sub_s2;
-        let eval_start_opt = Some(eval_start);
+        let eval_start_opt = Some(win.total_start_ms);
 
         pool.spawn(move || {
             let results: Vec<Value> = variants
@@ -1057,6 +1129,11 @@ impl QuantChatAgent {
             "market": market,
             "timeframe": timeframe,
             "days": days,
+            "splitInfo": {
+                "enabled": win.enabled,
+                "trainDays": win.train_days,
+                "examDays": win.exam_days,
+            },
             "initialUsdt": initial_usdt,
             "ignoredLockedParams": ignored_locked,
             "results": results,
@@ -1201,14 +1278,13 @@ impl QuantChatAgent {
         let eff_s1 = parse_s1_params_flexible(&base_s1, &filtered_p);
         let eff_s2 = parse_s2_params_flexible(&base_s2, &filtered_p);
 
-        let end_ms = now_ms();
-        let eval_start = end_ms - days * 86_400_000;
+        let win = compute_split_window(days, step_ms);
         let warmup_ms = if is_s2 {
             ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
         } else {
             220 * step_ms
         };
-        let load_start = eval_start - warmup_ms;
+        let load_start = win.total_start_ms - warmup_ms;
 
         struct SymData {
             symbol: String,
@@ -1221,16 +1297,35 @@ impl QuantChatAgent {
         let mut failed = Vec::new();
         for sym in symbols {
             match self
-                .load_symbol_dataset(&sym, &market, &timeframe, step_ms, load_start, end_ms, days, is_s2)
+                .load_symbol_dataset(
+                    &sym,
+                    &market,
+                    &timeframe,
+                    step_ms,
+                    load_start,
+                    win.split_ms,
+                    win.train_days,
+                    is_s2,
+                )
                 .await
             {
-                Ok((candles, oi, ratio, funding)) => datasets.push(SymData {
-                    symbol: sym,
-                    candles,
-                    oi,
-                    ratio,
-                    funding,
-                }),
+                Ok((mut candles, mut oi, mut ratio, mut funding)) => {
+                    candles.retain(|b| b.ts + step_ms <= win.split_ms);
+                    oi.retain(|p| p.ts <= win.split_ms);
+                    ratio.retain(|p| p.ts <= win.split_ms);
+                    funding.retain(|p| p.ts <= win.split_ms);
+                    if candles.len() < 80 {
+                        failed.push(json!({"symbol": sym, "ok": false, "error": format!("练习期可用 K 线不足（{} 根）", candles.len())}));
+                    } else {
+                        datasets.push(SymData {
+                            symbol: sym,
+                            candles,
+                            oi,
+                            ratio,
+                            funding,
+                        });
+                    }
+                }
                 Err(e) => failed.push(json!({"symbol": sym, "ok": false, "error": e})),
             }
         }
@@ -1240,7 +1335,7 @@ impl QuantChatAgent {
         let tf_c = timeframe.clone();
         let mkt_c = market.clone();
         let sub_c = sub_s2;
-        let eval_start_opt = Some(eval_start);
+        let eval_start_opt = Some(win.total_start_ms);
 
         pool.spawn(move || {
             let items: Vec<Value> = datasets
@@ -1368,6 +1463,11 @@ impl QuantChatAgent {
             "strategy": strategy,
             "timeframe": timeframe,
             "days": days,
+            "splitInfo": {
+                "enabled": win.enabled,
+                "trainDays": win.train_days,
+                "examDays": win.exam_days,
+            },
             "ignoredLockedParams": ignored_locked,
             "summary": summary,
             "items": items,
@@ -1432,18 +1532,82 @@ impl QuantChatAgent {
         let (filtered_params, ignored_locked) =
             self.filter_locked_params(&raw_params, lock_set.as_ref());
 
-        let cfg = self.config.read().await.clone();
+        let mut cfg = self.config.read().await.clone();
+        let mut enable_dd = true;
+        if let Some(rp) = workbench
+            .and_then(|w| w.get("riskParams"))
+            .and_then(Value::as_object)
+        {
+            if let Some(v) = rp.get("riskPerTradePct").and_then(Value::as_f64) {
+                cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+            }
+            if let Some(v) = rp.get("leverage").and_then(Value::as_f64) {
+                cfg.leverage = (v as i32).clamp(1, 10);
+            }
+            if let Some(v) = rp.get("maxDrawdownPct").and_then(Value::as_f64) {
+                cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+            }
+            if let Some(v) = rp.get("feeRate").and_then(Value::as_f64) {
+                cfg.fee_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("slippageRate").and_then(Value::as_f64) {
+                cfg.slippage_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("enableDrawdownGuard").and_then(Value::as_bool) {
+                enable_dd = v;
+            }
+        }
+        if let Some(ro) = args["riskOverrides"].as_object() {
+            if let Some(v) = ro.get("riskPerTradePct").and_then(Value::as_f64) {
+                cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+            }
+            if let Some(v) = ro.get("leverage").and_then(Value::as_i64) {
+                cfg.leverage = (v as i32).clamp(1, 10);
+            }
+            if let Some(v) = ro.get("maxDrawdownPct").and_then(Value::as_f64) {
+                cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+            }
+            if let Some(v) = ro.get("enableDrawdownGuard").and_then(Value::as_bool) {
+                enable_dd = v;
+            }
+        }
+
+        let initial_usdt = args["initialUsdt"]
+            .as_f64()
+            .or_else(|| workbench.and_then(|w| w.get("initialUsdt")).and_then(Value::as_f64))
+            .unwrap_or(500.0)
+            .clamp(50.0, 100_000.0);
+        let enable_short = args["enableShort"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enableShort")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2a = args["enable2a"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2a")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2b = args["enable2b"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2b")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let sub_s2 = if enable_2a && enable_2b {
+            "s2_both".to_string()
+        } else if enable_2a {
+            "s2a_squeeze_long".to_string()
+        } else {
+            "s2b_exhaustion_short".to_string()
+        };
+
         let (base_s1, base_s2) = self.resolve_base_params(is_s2, &cfg, workbench).await;
+        let eff_s1 = parse_s1_params_flexible(&base_s1, &filtered_params);
+        let eff_s2 = parse_s2_params_flexible(&base_s2, &filtered_params);
         let (eff_params, cur_params) = if is_s2 {
-            let eff = parse_s2_params_flexible(&base_s2, &filtered_params);
             (
-                serde_json::to_value(&eff).unwrap_or_else(|_| json!({})),
+                serde_json::to_value(&eff_s2).unwrap_or_else(|_| json!({})),
                 serde_json::to_value(&base_s2).unwrap_or_else(|_| json!({})),
             )
         } else {
-            let eff = parse_s1_params_flexible(&base_s1, &filtered_params);
             (
-                serde_json::to_value(&eff).unwrap_or_else(|_| json!({})),
+                serde_json::to_value(&eff_s1).unwrap_or_else(|_| json!({})),
                 serde_json::to_value(&base_s1).unwrap_or_else(|_| json!({})),
             )
         };
@@ -1464,6 +1628,192 @@ impl QuantChatAgent {
             }
         }
 
+        // Authoritative 60% train / 40% unseen exam grading
+        let step_ms = timeframe_ms(timeframe).unwrap_or(if is_s2 { 900_000 } else { 3_600_000 });
+        let win = compute_split_window(days as i64, step_ms);
+        let warmup_ms = if is_s2 {
+            ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
+        } else {
+            220 * step_ms
+        };
+        let load_start = win.total_start_ms - warmup_ms;
+
+        let mut train_metrics_opt: Option<Value> = None;
+        let mut exam_metrics_opt: Option<Value> = None;
+        if let Ok((candles, oi, ratio, funding)) = self
+            .load_symbol_dataset(
+                &symbol,
+                &market,
+                timeframe,
+                step_ms,
+                load_start,
+                win.end_ms,
+                days as i64,
+                is_s2,
+            )
+            .await
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let pool = self.pool.clone();
+            let sym_c = symbol.clone();
+            let tf_c = timeframe.to_string();
+            let mkt_c = market.clone();
+            let sub_c = sub_s2.clone();
+            let total_start_ms = win.total_start_ms;
+            let split_ms = win.split_ms;
+            let split_enabled = win.enabled;
+            let cfg_c = cfg.clone();
+
+            pool.spawn(move || {
+                let res = catch_unwind(AssertUnwindSafe(
+                    || -> Result<(Option<Value>, Option<Value>), String> {
+                        let candles_train: Vec<KLineBar> = candles
+                            .iter()
+                            .filter(|b| b.ts + step_ms <= split_ms)
+                            .cloned()
+                            .collect();
+                        let oi_train: Vec<OiPoint> =
+                            oi.iter().filter(|p| p.ts <= split_ms).cloned().collect();
+                        let ratio_train: Vec<RatioPoint> =
+                            ratio.iter().filter(|p| p.ts <= split_ms).cloned().collect();
+                        let funding_train: Vec<FundingPoint> =
+                            funding.iter().filter(|p| p.ts <= split_ms).cloned().collect();
+
+                        let train_m = if candles_train.len() >= 80 {
+                            let tr_out = if is_s2 {
+                                simulate_s2_backtest(
+                                    &candles_train,
+                                    &oi_train,
+                                    &ratio_train,
+                                    &funding_train,
+                                    &sym_c,
+                                    &sub_c,
+                                    initial_usdt,
+                                    &cfg_c,
+                                    &tf_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s2,
+                                    None,
+                                    None,
+                                )
+                            } else {
+                                simulate_s1_backtest(
+                                    &candles_train,
+                                    &sym_c,
+                                    &tf_c,
+                                    initial_usdt,
+                                    &cfg_c,
+                                    enable_short,
+                                    &funding_train,
+                                    &mkt_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s1,
+                                    "next_open",
+                                    Some(total_start_ms),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            };
+                            tr_out.ok().map(|o| backtest_metrics_summary(&o))
+                        } else {
+                            None
+                        };
+
+                        let exam_m = if split_enabled {
+                            let ex_out = if is_s2 {
+                                let exam_start = split_ms - warmup_ms;
+                                let c_ex: Vec<KLineBar> = candles
+                                    .iter()
+                                    .filter(|b| b.ts >= exam_start)
+                                    .cloned()
+                                    .collect();
+                                let oi_ex: Vec<OiPoint> =
+                                    oi.iter().filter(|p| p.ts >= exam_start).cloned().collect();
+                                let r_ex: Vec<RatioPoint> =
+                                    ratio.iter().filter(|p| p.ts >= exam_start).cloned().collect();
+                                let f_ex: Vec<FundingPoint> = funding
+                                    .iter()
+                                    .filter(|p| p.ts >= exam_start)
+                                    .cloned()
+                                    .collect();
+                                simulate_s2_backtest(
+                                    &c_ex,
+                                    &oi_ex,
+                                    &r_ex,
+                                    &f_ex,
+                                    &sym_c,
+                                    &sub_c,
+                                    initial_usdt,
+                                    &cfg_c,
+                                    &tf_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s2,
+                                    None,
+                                    None,
+                                )
+                            } else {
+                                simulate_s1_backtest(
+                                    &candles,
+                                    &sym_c,
+                                    &tf_c,
+                                    initial_usdt,
+                                    &cfg_c,
+                                    enable_short,
+                                    &funding,
+                                    &mkt_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s1,
+                                    "next_open",
+                                    Some(split_ms),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            };
+                            ex_out.ok().map(|o| backtest_metrics_summary(&o))
+                        } else {
+                            None
+                        };
+
+                        Ok((train_m, exam_m))
+                    },
+                ));
+                let _ = tx.send(res.unwrap_or_else(|_| Err("验卷异常".to_string())));
+            });
+
+            if let Ok(Ok((tm, em))) = rx.await {
+                train_metrics_opt = tm;
+                exam_metrics_opt = em;
+            }
+        }
+
+        let fallback_metrics = args.get("metrics").cloned().unwrap_or(Value::Null);
+        let card_metrics = train_metrics_opt.clone().unwrap_or(fallback_metrics);
+        let split_validation = if win.enabled && train_metrics_opt.is_some() && exam_metrics_opt.is_some() {
+            json!({
+                "enabled": true,
+                "trainDays": win.train_days,
+                "examDays": win.exam_days,
+                "trainMetrics": train_metrics_opt,
+                "examMetrics": exam_metrics_opt,
+            })
+        } else {
+            json!({
+                "enabled": false,
+                "trainDays": win.train_days,
+                "examDays": win.exam_days,
+                "trainMetrics": train_metrics_opt,
+                "examMetrics": Value::Null,
+            })
+        };
+
         let action_id = format!(
             "act_{}_{}",
             Utc::now().timestamp(),
@@ -1478,23 +1828,15 @@ impl QuantChatAgent {
             "market": market,
             "timeframe": timeframe,
             "days": days,
-            "enableShort": args["enableShort"]
-                .as_bool()
-                .or_else(|| workbench.and_then(|w| w.get("enableShort")).and_then(Value::as_bool))
-                .unwrap_or(true),
-            "enable2a": args["enable2a"]
-                .as_bool()
-                .or_else(|| workbench.and_then(|w| w.get("enable2a")).and_then(Value::as_bool))
-                .unwrap_or(true),
-            "enable2b": args["enable2b"]
-                .as_bool()
-                .or_else(|| workbench.and_then(|w| w.get("enable2b")).and_then(Value::as_bool))
-                .unwrap_or(true),
+            "enableShort": enable_short,
+            "enable2a": enable_2a,
+            "enable2b": enable_2b,
             "params": eff_params,
             "paramDiffs": diffs,
             "ignoredLockedParams": ignored_locked,
             "riskOverrides": args.get("riskOverrides").cloned().unwrap_or(Value::Null),
-            "metrics": args.get("metrics").cloned().unwrap_or(Value::Null),
+            "metrics": card_metrics,
+            "splitValidation": split_validation,
             "createdAtTs": now_ms(),
         }))
     }
@@ -1728,6 +2070,7 @@ impl QuantChatAgent {
         let mut tool_calls_record = Vec::new();
         let mut param_actions = Vec::new();
         let mut calls_used = 0_usize;
+        let mut proposals_submitted = 0_usize;
         let mut truncated = false;
 
         for _round in 0..8 {
@@ -1922,6 +2265,14 @@ impl QuantChatAgent {
                     }));
                     continue;
                 }
+                if fn_name == "propose_param_action" && proposals_submitted >= 2 {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": "{\"ok\":false,\"error\":\"本轮已交卷，禁止根据考卷分数反复改参刷分，请直接向用户如实汇报练习期与考卷期结果\"}",
+                    }));
+                    continue;
+                }
                 calls_used += 1;
                 let parsed_args: Value =
                     serde_json::from_str(&raw_args).unwrap_or_else(|_| json!({}));
@@ -1948,6 +2299,7 @@ impl QuantChatAgent {
                     })
                     .await;
                 if let Some(act) = act_opt {
+                    proposals_submitted += 1;
                     param_actions.push(act.clone());
                     let _ = tx
                         .send(SseEvent {

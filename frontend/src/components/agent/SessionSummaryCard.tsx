@@ -88,8 +88,8 @@ export function SessionSummaryCard({
     topBar: "bg-accent",
   };
 
-  const checks = detail?.gateResult?.checks ?? [];
-  const passedChecks = checks.filter((c) => c.passed).length;
+  const gatePassed = detail?.gateResult?.passed;
+  const rejectCount = detail?.gateResult?.rejectReasons?.length ?? 0;
   const best = detail?.bestTrial;
   const activeParams = detail?.activeS1Params ?? {};
   const canUnseal =
@@ -168,12 +168,20 @@ export function SessionSummaryCard({
                 <div
                   className={cn(
                     "num mt-0.5 text-sm font-semibold",
-                    checks.length > 0 && passedChecks === checks.length
+                    gatePassed === true
                       ? "text-up"
-                      : "text-down"
+                      : gatePassed === false
+                        ? "text-down"
+                        : "text-muted"
                   )}
                 >
-                  {checks.length ? `${passedChecks}/${checks.length}` : "--"}
+                  {gatePassed === true
+                    ? "通过"
+                    : gatePassed === false
+                      ? rejectCount > 0
+                        ? `未通过 (${rejectCount})`
+                        : "未通过"
+                      : "--"}
                 </div>
               </div>
               <div className="rounded-md border border-line/70 bg-control/80 px-2.5 py-2">

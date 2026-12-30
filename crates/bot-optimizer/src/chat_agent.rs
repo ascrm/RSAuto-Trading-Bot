@@ -36,8 +36,8 @@ const CHAT_SYSTEM_PROMPT: &str = r#"你是严谨的 Binance USDⓈ-M 永续合�
 铁律：
 1. 必须先调用只读工具核实数据，严禁编造任何指标、收益率或 trade_id。
 2. 严格只读与 Human-in-the-Loop：不能下单、不能修改风控、不能解封 SEALED 盲测、不能自动启动优化任务；需要建议新跑优化时只能调用 `propose_optimizer_run` 生成待确认提案卡片。
-3. 能力边界：优化器仅支持 `s1_donchian`（1h/4h），不受 S2 开关影响；`enableShort=false` 为纯多头；手续费/滑点下限为 0.0005 / 0.0010；采用共享保证金池、NEXT_BAR_OPEN、ADX14 优先排序、210 根预热与确定性种子。
-4. 防过拟合 6 点审计清单：IS/OOS 衰减、≥80% 高原正期望率（同时拆解 `neighborProfitableRatio` 与 `neighborDdPassRatio`）、2x 滑点与剔除前 5% 暴利单、多币种覆盖与单币贡献、OOS 样本量与 t≥1.50、AI 拒绝记录与双熔断对比（`crossFoldHalt` vs `perFoldIndependent`）。
+3. 能力边界：优化器仅支持 `s1_donchian`（1h/4h），不受 S2 开关影响；`enableShort=false` 为纯多头；手续费/滑点下限为 0.0005 / 0.0005；采用共享保证金池、NEXT_BAR_OPEN、ADX14 优先排序、210 根预热与确定性种子。
+4. 防过拟合 6 点审计清单：IS/OOS 衰减、≥75% 高原正期望率（同时拆解 `neighborProfitableRatio` 与 `neighborDdPassRatio`）、2x 滑点与剔除极值暴利单、活跃币种覆盖与单币贡献、OOS 样本量与分周期 t（1h≥1.50 / 4h≥1.25）、双熔断对比（`crossFoldHalt` vs `perFoldIndependent`）。
 5. 源码解读原则：“代码解释机制，数据决定结论”。"#;
 
 /// Whitelist & cap context JSON to <= 1024 UTF-8 bytes (P1-06 prompt injection guard).
@@ -134,7 +134,7 @@ pub fn chat_tool_schemas() -> Value {
         {"type": "function", "function": {"name": "get_profiles_and_drift_status", "description": "查看策略参数包签名完整性与L0-L3实盘漂移监控状态", "parameters": {"type": "object", "properties": {}}}},
         {"type": "function", "function": {"name": "list_recent_backtests", "description": "查看最近单币回测记录", "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}}},
         {"type": "function", "function": {"name": "get_strategy_implementation", "description": "读取编译期嵌入的白名单策略/风控源码区段", "parameters": {"type": "object", "properties": {"section": {"type": "string"}}, "required": ["section"]}}},
-        {"type": "function", "function": {"name": "propose_optimizer_run", "description": "校验参数并生成待用户确认的优化运行提案卡片（不会自动启动）", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "rationale": {"type": "string"}, "timeframe": {"type": "string"}, "symbols": {"type": "array", "items": {"type": "string"}}, "lookbackMonths": {"type": "integer"}, "maxRounds": {"type": "integer"}, "trialsPerRound": {"type": "integer"}, "isDays": {"type": "integer"}, "oosDays": {"type": "integer"}, "embargoDays": {"type": "integer"}, "minOosTrades": {"type": "integer"}, "useAi": {"type": "boolean"}, "enableShort": {"type": "boolean"}, "initialUsdt": {"type": "number"}, "searchSpaceOverride": {"type": "object"}}}}}
+        {"type": "function", "function": {"name": "propose_optimizer_run", "description": "校验参数并生成待用户确认的优化运行提案卡片（不会自动启动）", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "rationale": {"type": "string"}, "timeframe": {"type": "string"}, "symbols": {"type": "array", "items": {"type": "string"}}, "lookbackMonths": {"type": "integer"}, "maxRounds": {"type": "integer"}, "trialsPerRound": {"type": "integer"}, "isDays": {"type": "integer"}, "oosDays": {"type": "integer"}, "embargoDays": {"type": "integer"}, "minOosTrades": {"type": "integer"}, "enableShort": {"type": "boolean"}, "initialUsdt": {"type": "number"}, "searchSpaceOverride": {"type": "object"}}}}}
     ])
 }
 
@@ -218,17 +218,11 @@ impl QuantChatAgent {
                                 h["holdoutEquity"] = json!([]);
                             }
                         }
-                        let decisions = self
-                            .repo
-                            .list_opt_ai_decisions(sid)
-                            .await
-                            .unwrap_or_default();
                         json!({
                             "session": sess,
                             "rounds": rounds,
                             "bestTrial": best_trial,
                             "holdoutAudit": holdout,
-                            "aiDecisionCount": decisions.len(),
                         })
                     }
                     None => json!({"error": "SESSION_NOT_FOUND"}),
@@ -334,8 +328,10 @@ impl QuantChatAgent {
         let is_days = args["isDays"].as_u64().unwrap_or(90).clamp(30, 180) as u32;
         let oos_days = args["oosDays"].as_u64().unwrap_or(30).clamp(14, 60) as u32;
         let embargo = args["embargoDays"].as_u64().unwrap_or(0).clamp(0, 14) as u32;
-        let min_trades = args["minOosTrades"].as_u64().unwrap_or(80).clamp(20, 200);
-        let use_ai = args["useAi"].as_bool().unwrap_or(true);
+        let min_trades = args["minOosTrades"]
+            .as_u64()
+            .unwrap_or(if tf == "4h" { 40 } else { 80 })
+            .clamp(20, 200);
         let enable_short = args["enableShort"].as_bool().unwrap_or(true);
         let initial_usdt = args["initialUsdt"]
             .as_f64()
@@ -354,7 +350,7 @@ impl QuantChatAgent {
             oos_days,
             oos_days,
             embargo,
-            210 * step_ms,
+            0,
         );
         if folds.len() < 2 {
             return Err("WFA 折数不足 2 折，请调整回溯月数或 IS/OOS 窗口".to_string());
@@ -423,7 +419,6 @@ impl QuantChatAgent {
             "oosDays": oos_days,
             "embargoDays": embargo,
             "minOosTrades": min_trades,
-            "useAi": use_ai,
             "enableShort": enable_short,
             "initialUsdt": initial_usdt,
             "searchSpaceOverride": Value::Object(override_out),

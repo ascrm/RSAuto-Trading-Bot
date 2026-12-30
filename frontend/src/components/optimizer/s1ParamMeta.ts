@@ -38,7 +38,6 @@ export function formatS1ParamValue(val: number | undefined, unit: string): strin
 
 export const STRATEGY_SWITCH_LABELS: Record<string, { label: string; note?: string }> = {
   [StrategyId.S1_TREND_BREAKOUT]: { label: StrategyName.S1_TREND_BREAKOUT },
-  s1_enable_short: { label: "顺势突破追踪 · 允许做空" },
   [StrategyId.S2A_SQUEEZE_LONG]: { label: StrategyName.S2A_SQUEEZE_LONG, note: "仅实盘/模拟盘扫描" },
   [StrategyId.S2B_EXHAUSTION_SHORT]: { label: StrategyName.S2B_EXHAUSTION_SHORT, note: "仅实盘/模拟盘扫描" },
 };
@@ -48,17 +47,16 @@ export const RUNTIME_RISK_META: Array<{
   label: string;
   format: (v: number) => string;
 }> = [
-  { key: "paper_initial_usdt", label: "模拟初始资金", format: (v) => `${v} USDT` },
   { key: "leverage", label: "配置杠杆", format: (v) => `${v}x` },
-  { key: "risk_per_trade_pct", label: "单笔风险占比", format: (v) => `${v}%` },
+  { key: "riskPerTradePct", label: "单笔风险占比", format: (v) => `${v}%` },
   {
-    key: "max_notional_equity_ratio",
+    key: "maxNotionalEquityRatio",
     label: "最大名义敞口比",
     format: (v) => `${(v * 100).toFixed(0)}%`,
   },
-  { key: "max_concurrent_positions", label: "最大并发持仓数", format: (v) => `${v}` },
-  { key: "daily_max_loss_pct", label: "单日最大亏损", format: (v) => `${v}%` },
-  { key: "max_drawdown_pct", label: "账户最大回撤红线", format: (v) => `${v}%` },
-  { key: "fee_rate", label: "当前配置手续费率", format: (v) => `${(v * 100).toFixed(3)}%` },
-  { key: "slippage_rate", label: "当前配置滑点率", format: (v) => `${(v * 100).toFixed(3)}%` },
+  { key: "maxConcurrentPositions", label: "最大并发持仓数", format: (v) => `${v}` },
+  { key: "dailyMaxLossPct", label: "单日最大亏损", format: (v) => `${v}%` },
+  { key: "maxDrawdownPct", label: "账户最大回撤红线", format: (v) => `${v}%` },
+  { key: "feeRate", label: "当前配置手续费率", format: (v) => `${(v * 100).toFixed(3)}%` },
+  { key: "slippageRate", label: "当前配置滑点率", format: (v) => `${(v * 100).toFixed(3)}%` },
 ];

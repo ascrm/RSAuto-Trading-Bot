@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { CreateOptimizerSessionRequest, OptimizerProgress } from "@/types/optimizer";
 
-export type ReportDrawerTab = "wfa" | "plateau" | "attribution" | "ai" | "trades" | "vault";
+export type ReportDrawerTab = "wfa" | "plateau" | "attribution" | "trades" | "vault";
 export type RightPanelMode = "report" | "sessions";
 export type SystemStatusModalTab = "drift" | "profiles" | "params" | "risk";
 

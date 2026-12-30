@@ -17,7 +17,6 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { AiAuditTimeline } from "@/components/optimizer/AiAuditTimeline";
 import {
   HoldoutVaultSection,
   RISK_LABEL_MAP,
@@ -91,27 +90,30 @@ const PARAM_META: Array<{ key: string; label: string }> = [
   { key: "trailing_atr_mult", label: "追踪止盈(ATR)" },
 ];
 
+const isNum = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+
 const METRIC_COMPARE_ROWS: Array<{
   key: keyof OptimizerMetrics;
   label: string;
   format: (v: number | undefined) => string;
 }> = [
-  { key: "totalReturnPct", label: "总收益率", format: (v) => (v !== undefined ? formatPct(v) : "--") },
-  { key: "annualizedReturnPct", label: "年化收益率", format: (v) => (v !== undefined ? formatPct(v) : "--") },
-  { key: "calmarRatio", label: "卡尔玛比 (Calmar)", format: (v) => (v !== undefined ? v.toFixed(3) : "--") },
-  { key: "sharpeRatio", label: "夏普比 (Sharpe)", format: (v) => (v !== undefined ? v.toFixed(3) : "--") },
-  { key: "sortinoRatio", label: "索提诺比 (Sortino)", format: (v) => (v !== undefined ? v.toFixed(3) : "--") },
-  { key: "maxDrawdownPct", label: "最大回撤", format: (v) => (v !== undefined ? `${v.toFixed(2)}%` : "--") },
-  { key: "winRatePct", label: "胜率", format: (v) => (v !== undefined ? `${v.toFixed(2)}%` : "--") },
-  { key: "payoffRatio", label: "盈亏比 (Payoff)", format: (v) => (v !== undefined ? v.toFixed(3) : "--") },
-  { key: "profitFactor", label: "Profit Factor", format: (v) => (v !== undefined ? v.toFixed(3) : "--") },
-  { key: "expectancyR", label: "单笔期望 R", format: (v) => (v !== undefined ? `${v.toFixed(4)}R` : "--") },
-  { key: "stdR", label: "R 标准差", format: (v) => (v !== undefined ? v.toFixed(4) : "--") },
-  { key: "tStat", label: "期望 t 检验", format: (v) => (v !== undefined ? `t=${v.toFixed(3)}` : "--") },
-  { key: "closedTrades", label: "成交笔数", format: (v) => (v !== undefined ? `${v} 笔` : "--") },
-  { key: "maxConsecutiveLosses", label: "最大连亏", format: (v) => (v !== undefined ? `${v} 笔` : "--") },
-  { key: "initialUsdt", label: "初始资金", format: (v) => (v !== undefined ? `${v.toFixed(2)} USDT` : "--") },
-  { key: "finalEquity", label: "期末净值", format: (v) => (v !== undefined ? `${v.toFixed(2)} USDT` : "--") },
+  { key: "totalReturnPct", label: "总收益率", format: (v) => (isNum(v) ? formatPct(v) : "--") },
+  { key: "annualizedReturnPct", label: "年化收益率", format: (v) => (isNum(v) ? formatPct(v) : "--") },
+  { key: "calmarRatio", label: "卡尔玛比 (Calmar)", format: (v) => (isNum(v) ? v.toFixed(3) : "--") },
+  { key: "sharpeRatio", label: "夏普比 (Sharpe)", format: (v) => (isNum(v) ? v.toFixed(3) : "--") },
+  { key: "sortinoRatio", label: "索提诺比 (Sortino)", format: (v) => (isNum(v) ? v.toFixed(3) : "--") },
+  { key: "maxDrawdownPct", label: "最大回撤", format: (v) => (isNum(v) ? `${v.toFixed(2)}%` : "--") },
+  { key: "winRatePct", label: "胜率", format: (v) => (isNum(v) ? `${v.toFixed(2)}%` : "--") },
+  { key: "payoffRatio", label: "盈亏比 (Payoff)", format: (v) => (isNum(v) ? v.toFixed(3) : "--") },
+  { key: "profitFactor", label: "Profit Factor", format: (v) => (isNum(v) ? v.toFixed(3) : "--") },
+  { key: "expectancyR", label: "单笔期望 R", format: (v) => (isNum(v) ? `${v.toFixed(4)}R` : "--") },
+  { key: "stdR", label: "R 标准差", format: (v) => (isNum(v) ? v.toFixed(4) : "--") },
+  { key: "tStat", label: "期望 t 检验", format: (v) => (isNum(v) ? `t=${v.toFixed(3)}` : "--") },
+  { key: "closedTrades", label: "成交笔数", format: (v) => (isNum(v) ? `${v} 笔` : "--") },
+  { key: "maxConsecutiveLosses", label: "最大连亏", format: (v) => (isNum(v) ? `${v} 笔` : "--") },
+  { key: "initialUsdt", label: "初始资金", format: (v) => (isNum(v) ? `${v.toFixed(2)} USDT` : "--") },
+  { key: "finalEquity", label: "期末净值", format: (v) => (isNum(v) ? `${v.toFixed(2)} USDT` : "--") },
 ];
 
 const shortDate = (ts: number) => (ts > 0 ? formatFullTime(ts).slice(0, 10) : "--");
@@ -156,10 +158,8 @@ export function AntiOverfitReportDrawer({
   const tab = useOptimizerStore((s) => s.reportDrawerTab);
   const closeReportDrawer = useOptimizerStore((s) => s.closeReportDrawer);
   const setReportDrawerTab = useOptimizerStore((s) => s.setReportDrawerTab);
-  const [showPassedChecks, setShowPassedChecks] = useState(false);
   const [showFullMeta, setShowFullMeta] = useState(false);
   const [tradeView, setTradeView] = useState<"loss" | "profit">("loss");
-  const [evalMode, setEvalMode] = useState<"cross_fold" | "independent">("cross_fold");
   const [scrollViewportHeight, setScrollViewportHeight] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tabsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -178,7 +178,6 @@ export function AntiOverfitReportDrawer({
 
   useEffect(() => {
     pendingScrollTopRef.current = null;
-    setEvalMode("cross_fold");
   }, [activeSessionId]);
 
   const captureTabScrollTarget = useCallback(() => {
@@ -248,57 +247,19 @@ export function AntiOverfitReportDrawer({
   const haltComparison = best?.stress?.haltModeComparison;
   const crossFoldMode = haltComparison?.crossFoldHalt;
   const indepMode = haltComparison?.perFoldIndependent;
-  const hasFullIndep = Boolean(indepMode?.oosMetrics);
-  const isIndepView = evalMode === "independent" && hasFullIndep;
-  const activeModeLabel = hasFullIndep
-    ? isIndepView
-      ? "分Fold独立"
-      : "模拟实盘"
-    : undefined;
 
-  const viewOosMetrics = isIndepView ? indepMode?.oosMetrics : best?.oosMetrics;
-  const viewCost = isIndepView ? indepMode?.costBreakdown : best?.costBreakdown;
-  const viewStress = isIndepView ? indepMode?.stress : best?.stress;
-  const viewRegime = isIndepView
-    ? (indepMode?.regimeAttribution ?? [])
-    : (best?.regimeAttribution ?? []);
-  const viewSymbol = isIndepView
-    ? (indepMode?.symbolBreakdown ?? [])
-    : (best?.symbolBreakdown ?? []);
-  const viewTrial = best
-    ? {
-        ...best,
-        oosMetrics: viewOosMetrics ?? best.oosMetrics,
-        costBreakdown: viewCost ?? best.costBreakdown,
-        equityCurve: isIndepView
-          ? (indepMode?.equityCurve ?? [])
-          : best.equityCurve,
-      }
-    : null;
-  const viewFolds = isIndepView && indepMode?.folds?.length
-    ? indepMode.folds.map((fi) => {
-        const baseFold = (detail?.wfaFolds ?? []).find((wf) => wf.foldIndex === fi.foldIndex);
-        return {
-          foldIndex: fi.foldIndex,
-          isStartMs: fi.isStartMs ?? baseFold?.isStartMs ?? 0,
-          isEndMs: fi.isEndMs ?? baseFold?.isEndMs ?? 0,
-          oosStartMs: fi.oosStartMs ?? baseFold?.oosStartMs ?? 0,
-          oosEndMs: fi.oosEndMs ?? baseFold?.oosEndMs ?? 0,
-          isReturnPct: fi.isReturnPct ?? baseFold?.isReturnPct ?? 0,
-          oosReturnPct: fi.oosReturnPct,
-          oosMaxDdPct: fi.oosMaxDdPct,
-          oosTrades: fi.oosTrades,
-          oosProfitFactor: fi.oosProfitFactor,
-        };
-      })
-    : (detail?.wfaFolds ?? []);
+  const oosMetrics = best?.oosMetrics;
+  const cost = best?.costBreakdown;
+  const stress = best?.stress;
+  const regimeMap = best?.regimeAttribution ?? {};
+  const symbolMap = best?.symbolBreakdown ?? {};
+  const regimeEntries = Object.entries(regimeMap);
+  const symbolEntries = Object.entries(symbolMap).sort((a, b) => b[1].netPnl - a[1].netPnl);
+  const folds = detail?.wfaFolds ?? [];
 
-  const viewGate = isIndepView
-    ? (detail?.gateResult?.independentComparison ?? detail?.gateResult)
-    : detail?.gateResult;
-  const checks = viewGate?.checks ?? [];
-  const failedChecks = checks.filter((c) => !c.passed);
-  const passedChecks = checks.filter((c) => c.passed);
+  const gateResult = detail?.gateResult;
+  const gatePassed = gateResult?.passed;
+  const gateRejectReasons = gateResult?.rejectReasons ?? [];
 
   const activeParams = detail?.activeS1Params ?? {};
   const stMeta = SESSION_STATUS_META[detail?.status ?? ""] ?? {
@@ -307,23 +268,17 @@ export function AntiOverfitReportDrawer({
   };
   const canUnseal =
     detail?.status === "GATE_PASSED" && detail?.holdoutAudit?.status === "SEALED";
-  const aiCount = detail?.aiDecisions?.length ?? 0;
-  const rawWorstTrades = isIndepView
-    ? (detail?.independentWorstTrades ?? [])
-    : (detail?.worstTrades ?? []);
-  const rawBestTrades = isIndepView
-    ? (detail?.independentBestTrades ?? [])
-    : (detail?.bestTrades ?? []);
-  const lossTrades = rawWorstTrades.filter((t) => t.net_pnl < 0);
-  const winTrades = rawBestTrades.filter((t) => t.net_pnl > 0);
+  const rawWorstTrades = detail?.worstTrades ?? [];
+  const rawBestTrades = detail?.bestTrades ?? [];
+  const lossTrades = rawWorstTrades.filter((t) => t.netPnl < 0);
+  const winTrades = rawBestTrades.filter((t) => t.netPnl > 0);
   const activeTrades = tradeView === "loss" ? lossTrades : winTrades;
-  const oosClosedTrades = viewOosMetrics?.closedTrades;
+  const oosClosedTrades = oosMetrics?.closedTrades;
   const isClosedTrades = best?.isMetrics?.closedTrades;
-  const winRatePct = viewOosMetrics?.winRatePct;
-  const cost = viewCost;
-  const feeCost = cost ? -Math.abs(cost.feeUsdt) : null;
-  const slippageCost = cost ? -Math.abs(cost.slippageUsdt) : null;
-  const fundingNet = cost ? cost.fundingNetUsdt : null;
+  const winRatePct = oosMetrics?.winRatePct;
+  const feeCost = cost && isNum(cost.feeUsdt) ? -Math.abs(cost.feeUsdt) : null;
+  const slippageCost = cost && isNum(cost.slippageUsdt) ? -Math.abs(cost.slippageUsdt) : null;
+  const fundingNet = cost && isNum(cost.fundingUsdt) ? cost.fundingUsdt : null;
   const feeAndSlippage =
     feeCost !== null && slippageCost !== null ? feeCost + slippageCost : null;
   const totalFrictionUsdt =
@@ -342,33 +297,13 @@ export function AntiOverfitReportDrawer({
     if (!detail || detail.status === "RUNNING") return null;
     const ranRounds = detail.rounds?.length ?? 0;
     if (ranRounds >= detail.maxRounds) return null;
-    const lastPassedAi = [...(detail.aiDecisions ?? [])]
-      .reverse()
-      .find((d) => d.status === "PASSED");
-    const aiAction = lastPassedAi?.parsedDecision?.action;
-    if (lastPassedAi && aiAction === "STOP_NO_EDGE") {
-      return {
-        isAiStop: true,
-        shortLabel: "AI 判 STOP_NO_EDGE 提前终止",
-        text: `第 ${lastPassedAi.roundIndex + 1} 轮后 AI 判定无稳健可部署边际（STOP_NO_EDGE）主动提前终止，未执行第 ${lastPassedAi.roundIndex + 2} 轮`,
-      };
-    }
-    if (lastPassedAi && aiAction === "STOP_AND_PROMOTE") {
-      return {
-        isAiStop: true,
-        shortLabel: "AI 判 STOP_AND_PROMOTE 提前终止",
-        text: `第 ${lastPassedAi.roundIndex + 1} 轮后 AI 判定已达标（STOP_AND_PROMOTE）主动提前终止`,
-      };
-    }
     if (detail.status === "CANCELED") {
       return {
-        isAiStop: false,
         shortLabel: "已手动取消",
         text: "任务已手动取消，未执行后续轮次",
       };
     }
     return {
-      isAiStop: false,
       shortLabel: "收敛/停滞提前结束",
       text: `触发搜索收敛或停滞保护，共完成 ${ranRounds}/${detail.maxRounds} 轮`,
     };
@@ -507,33 +442,9 @@ export function AntiOverfitReportDrawer({
                     /{detail.maxRounds}
                   </span>
                 </div>
-                {hasFullIndep ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
-                    <span className="text-[11px] text-muted">报告数据口径：</span>
-                    <SegmentedControl<"cross_fold" | "independent">
-                      size="xs"
-                      aria-label="切换模拟实盘与分Fold独立数据口径"
-                      value={evalMode}
-                      onValueChange={setEvalMode}
-                      options={[
-                        { value: "cross_fold", label: "模拟实盘（跨Fold熔断）" },
-                        { value: "independent", label: "分Fold独立（不跨折熔断）" },
-                      ]}
-                    />
-                  </div>
-                ) : null}
                 {earlyStopNotice ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11px] text-warn">
                     <span>{earlyStopNotice.text}</span>
-                    {earlyStopNotice.isAiStop ? (
-                      <button
-                        type="button"
-                        onClick={() => setReportDrawerTab("ai")}
-                        className="shrink-0 underline underline-offset-2 transition-opacity hover:opacity-80"
-                      >
-                        查看 AI 审计理由
-                      </button>
-                    ) : null}
                   </div>
                 ) : null}
                 {detail.errorMessage ? (
@@ -551,52 +462,62 @@ export function AntiOverfitReportDrawer({
                     <div
                       className={cn(
                         "num mt-0.5 text-base font-semibold",
-                        pnlColorClass(viewOosMetrics?.totalReturnPct)
+                        pnlColorClass(oosMetrics?.totalReturnPct)
                       )}
                     >
-                      {viewOosMetrics ? formatPct(viewOosMetrics.totalReturnPct) : "--"}
+                      {oosMetrics && isNum(oosMetrics.totalReturnPct)
+                        ? formatPct(oosMetrics.totalReturnPct)
+                        : "--"}
                     </div>
                     <div className="num text-[10.5px] text-muted">
                       年化{" "}
-                      {viewOosMetrics ? formatPct(viewOosMetrics.annualizedReturnPct) : "--"}
+                      {oosMetrics && isNum(oosMetrics.annualizedReturnPct)
+                        ? formatPct(oosMetrics.annualizedReturnPct)
+                        : "--"}
                     </div>
                   </div>
                   <div className="rounded-md border border-line/70 bg-control/75 p-2.5">
                     <div className="text-[11px] text-muted">OOS 最大回撤 / PF</div>
                     <div className="num mt-0.5 text-base font-semibold text-ink">
-                      {viewOosMetrics ? `${viewOosMetrics.maxDrawdownPct.toFixed(2)}%` : "--"}
+                      {oosMetrics && isNum(oosMetrics.maxDrawdownPct)
+                        ? `${oosMetrics.maxDrawdownPct.toFixed(2)}%`
+                        : "--"}
                     </div>
                     <div className="num text-[10.5px] text-muted">
-                      PF {viewOosMetrics?.profitFactor?.toFixed(2) ?? "--"} ·{" "}
-                      {viewOosMetrics?.closedTrades ?? 0} 笔
-                      {viewOosMetrics?.tStat !== undefined
-                        ? ` · t=${viewOosMetrics.tStat.toFixed(2)}`
-                        : ""}
+                      PF {isNum(oosMetrics?.profitFactor) ? oosMetrics.profitFactor.toFixed(2) : "--"} ·{" "}
+                      {oosMetrics?.closedTrades ?? 0} 笔
+                      {isNum(oosMetrics?.tStat) ? ` · t=${oosMetrics.tStat.toFixed(2)}` : ""}
                     </div>
                   </div>
                   <div className="rounded-md border border-line/70 bg-control/75 p-2.5">
                     <div className="text-[11px] text-muted">高原综合分 / 正期望率</div>
                     <div className="num mt-0.5 text-base font-semibold text-accent-soft">
-                      {best?.compositeScore !== null && best?.compositeScore !== undefined
-                        ? best.compositeScore.toFixed(3)
-                        : "--"}
+                      {isNum(best?.compositeScore) ? best.compositeScore.toFixed(3) : "--"}
                     </div>
                     <div className="num text-[10.5px] text-muted">
                       正期望率{" "}
-                      {best?.neighborhood?.neighborPositiveRatio !== undefined
+                      {isNum(best?.neighborhood?.neighborPositiveRatio)
                         ? `${(best.neighborhood.neighborPositiveRatio * 100).toFixed(1)}%`
                         : "--"}
                     </div>
                   </div>
                   <div className="rounded-md border border-line/70 bg-control/75 p-2.5">
-                    <div className="text-[11px] text-muted">2x 滑点 / 去前 5% 收益</div>
+                    <div className="text-[11px] text-muted">
+                      {isNum(stress?.droppedTopTrades) && stress.droppedTopTrades > 0
+                        ? `2x 滑点 / 去前 ${stress.droppedTopTrades} 笔`
+                        : "2x 滑点 / 去极值收益"}
+                    </div>
                     <div className="num mt-0.5 text-base font-semibold text-ink">
-                      {viewStress ? formatPct(viewStress.doubleSlippageReturnPct) : "--"}
+                      {stress && isNum(stress.doubleSlippageReturnPct)
+                        ? formatPct(stress.doubleSlippageReturnPct)
+                        : "--"}
                     </div>
                     <div className="num text-[10.5px] text-muted">
-                      去前5%{" "}
-                      {viewStress
-                        ? formatPct(viewStress.withoutTop5PctTradesReturnPct)
+                      {isNum(stress?.droppedTopTrades) && stress.droppedTopTrades > 0
+                        ? `去前${stress.droppedTopTrades}笔 `
+                        : "去极值 "}
+                      {stress && isNum(stress.withoutTop5PctTradesReturnPct)
+                        ? formatPct(stress.withoutTop5PctTradesReturnPct)
                         : "--"}
                     </div>
                   </div>
@@ -738,6 +659,12 @@ export function AntiOverfitReportDrawer({
                                 <span className="num text-ink">
                                   {String(cfg.isDays ?? "--")}d / {String(cfg.oosDays ?? "--")}d /{" "}
                                   {String(cfg.embargoDays ?? 0)}d
+                                  {isNum(cfg.effectiveIsDays) &&
+                                  isNum(cfg.effectiveOosDays) &&
+                                  (Number(cfg.effectiveIsDays) !== Number(cfg.isDays) ||
+                                    Number(cfg.effectiveOosDays) !== Number(cfg.oosDays))
+                                    ? `（实际 ${cfg.effectiveIsDays}d / ${cfg.effectiveOosDays}d · ${String(cfg.effectiveFolds ?? folds.length)}折）`
+                                    : ""}
                                 </span>
                               </div>
                               <div>
@@ -748,10 +675,9 @@ export function AntiOverfitReportDrawer({
                                 </span>
                               </div>
                               <div>
-                                <span className="text-muted">做空 / AI 诊断：</span>
+                                <span className="text-muted">交易方向：</span>
                                 <span className="text-ink">
-                                  {cfg.enableShort === false ? "仅做多" : "多空双边"} ·{" "}
-                                  {cfg.useAi === false ? "关闭" : "开启"}
+                                  {cfg.enableShort === false ? "仅做多" : "多空双边"}
                                 </span>
                               </div>
                               <div className="sm:col-span-2">
@@ -812,92 +738,39 @@ export function AntiOverfitReportDrawer({
                 </div>
               </section>
 
-              {/* Promotion Gate 记分卡 */}
-              {checks.length > 0 ? (
+              {/* Promotion Gate 准入门禁 */}
+              {gateResult && typeof gatePassed === "boolean" ? (
                 <section className="rounded-lg border border-line bg-panel p-3.5">
-                  {isIndepView ? (
-                    <div className="mb-2.5 rounded border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11px] text-warn">
-                      当前展示「分Fold独立」稳健性对照数据；实盘准入与盲测解封仍严格以「模拟实盘（跨Fold熔断）」口径为准
-                    </div>
-                  ) : null}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      {failedChecks.length === 0 ? (
+                      {gatePassed ? (
                         <CheckCircle2 className="h-4 w-4 text-up" />
                       ) : (
                         <XCircle className="h-4 w-4 text-down" />
                       )}
                       <h3 className="text-xs font-semibold text-ink">
-                        Promotion Gate 准入门禁记分卡
+                        Promotion Gate 准入门禁
                       </h3>
                       <Badge
-                        variant={failedChecks.length === 0 ? "up" : "down"}
+                        variant={gatePassed ? "up" : "down"}
                         className="text-[10.5px]"
                       >
-                        通过 {passedChecks.length} / {checks.length}
+                        {gatePassed ? "通过" : `未通过 (${gateRejectReasons.length})`}
                       </Badge>
                     </div>
-                    {passedChecks.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowPassedChecks((v) => !v)}
-                        className="inline-flex items-center gap-1 text-[11.5px] text-muted hover:text-ink"
-                      >
-                        {showPassedChecks ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                        {showPassedChecks
-                          ? "收起已通过项"
-                          : `展开已通过项 (${passedChecks.length})`}
-                      </button>
-                    ) : null}
                   </div>
 
-                  {failedChecks.length > 0 ? (
-                    <div className="inspector-grid-2 mt-3">
-                      {failedChecks.map((ck, idx) => (
-                        <div
-                          key={`${ck.name}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-md border border-down/50 bg-down/10 px-3 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5 text-down">
-                            <XCircle className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate font-medium">{ck.name}</span>
-                          </div>
-                          <div className="num shrink-0 text-right">
-                            <div className="font-semibold text-down">{String(ck.actual)}</div>
-                            <div className="text-[10px] text-muted">门槛 {ck.threshold}</div>
-                          </div>
-                        </div>
+                  {gateRejectReasons.length > 0 ? (
+                    <ul className="mt-3 list-inside list-disc space-y-1 rounded-md border border-down/45 bg-down/10 px-3 py-2 text-xs text-down">
+                      {gateRejectReasons.map((reason, idx) => (
+                        <li key={idx}>{reason}</li>
                       ))}
-                    </div>
-                  ) : null}
-
-                  {showPassedChecks && passedChecks.length > 0 ? (
-                    <div className="inspector-grid-2 mt-3">
-                      {passedChecks.map((ck, idx) => (
-                        <div
-                          key={`${ck.name}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-md border border-line/70 bg-control/60 px-2.5 py-1.5 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5 text-ink">
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-up" />
-                            <span className="truncate">{ck.name}</span>
-                          </div>
-                          <div className="num shrink-0 text-right text-[11px]">
-                            <span className="text-up">{String(ck.actual)}</span>
-                            <span className="ml-1 text-[10px] text-muted">({ck.threshold})</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    </ul>
                   ) : null}
                 </section>
               ) : null}
 
-              {/* 吸顶紧凑 6 Tab 分析区 */}
+              {/* 吸顶紧凑 5 Tab 分析区 */}
               <div ref={tabsSectionRef}>
                 <Tabs
                   value={tab}
@@ -926,18 +799,6 @@ export function AntiOverfitReportDrawer({
                         className="gap-1 whitespace-nowrap px-2 py-2 text-xs"
                       >
                         归因拆解
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value="ai"
-                        onMouseDown={(e) => handleTabMouseDown(e, "ai")}
-                        className="gap-1 whitespace-nowrap px-2 py-2 text-xs"
-                      >
-                        <span>AI 审计轨迹</span>
-                        {aiCount > 0 ? (
-                          <span className="num rounded bg-elevated px-1 py-0 text-[10px] text-muted">
-                            {aiCount}
-                          </span>
-                        ) : null}
                       </TabsTrigger>
                       <TabsTrigger
                         value="trades"
@@ -975,17 +836,15 @@ export function AntiOverfitReportDrawer({
 
                 <TabsContent value="wfa" className="mt-4 space-y-4">
                   <WfaEvolutionCharts
-                    trial={viewTrial}
+                    trial={best}
                     rounds={detail.rounds ?? []}
-                    modeLabel={activeModeLabel}
                     earlyStopLabel={earlyStopNotice?.shortLabel}
                   />
 
-                  {best?.isMetrics || viewOosMetrics ? (
+                  {best?.isMetrics || oosMetrics ? (
                     <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                       <div className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">
                         IS 样本内 vs OOS 样本外全量绩效指标
-                        {activeModeLabel ? `（${activeModeLabel}）` : ""}
                       </div>
                       <table className="w-full text-left text-xs">
                         <thead className="bg-elevated/80 text-[11px] text-muted">
@@ -995,7 +854,7 @@ export function AntiOverfitReportDrawer({
                               IS 样本内均值/汇总
                             </th>
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
-                              {isIndepView ? "OOS 分Fold独立拼接" : "OOS 样本外拼接"}
+                              OOS 样本外拼接
                             </th>
                           </tr>
                         </thead>
@@ -1009,7 +868,7 @@ export function AntiOverfitReportDrawer({
                                 {row.format(best?.isMetrics?.[row.key])}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-1.5 text-right font-medium text-ink">
-                                {row.format(viewOosMetrics?.[row.key])}
+                                {row.format(oosMetrics?.[row.key])}
                               </td>
                             </tr>
                           ))}
@@ -1018,7 +877,7 @@ export function AntiOverfitReportDrawer({
                     </div>
                   ) : null}
 
-                  {best?.stress?.haltModeComparison ? (
+                  {haltComparison ? (
                     <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
                         <span className="text-xs font-semibold text-ink">
@@ -1043,63 +902,80 @@ export function AntiOverfitReportDrawer({
                         </thead>
                         <tbody className="divide-y divide-line-subtle">
                           {[
-                            best.stress.haltModeComparison.crossFoldHalt,
-                            best.stress.haltModeComparison.perFoldIndependent,
-                          ].map((modeRow) => (
-                            <tr key={modeRow.label} className="hover:bg-hover/40">
-                              <td className="whitespace-nowrap px-3 py-2 font-medium text-ink">
-                                {modeRow.label}
-                              </td>
-                              <td
-                                className={cn(
-                                  "num whitespace-nowrap px-3 py-2 text-right font-semibold",
-                                  pnlColorClass(modeRow.totalReturnPct)
-                                )}
-                              >
-                                {formatPct(modeRow.totalReturnPct)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {modeRow.maxDrawdownPct.toFixed(2)}%
-                                {modeRow.maxSingleFoldDdPct !== undefined ? (
-                                  <span className="ml-1 text-[10.5px] text-muted">
-                                    (单折 {modeRow.maxSingleFoldDdPct.toFixed(2)}%)
-                                  </span>
-                                ) : null}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {modeRow.closedTrades}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {modeRow.profitFactor.toFixed(2)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {modeRow.tStat.toFixed(2)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {(modeRow.positiveFoldRatio * 100).toFixed(1)}%
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-[11px]">
-                                {modeRow.haltedFoldIndices.length > 0 ? (
-                                  <span className="text-down">
-                                    {modeRow.haltedFoldIndices.map((idx) => `第${idx + 1}折`).join("、")}
-                                  </span>
-                                ) : (
-                                  <span className="text-muted">无</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
+                            {
+                              key: "crossFoldHalt",
+                              fallbackLabel: "模拟实盘（跨Fold熔断）",
+                              row: haltComparison.crossFoldHalt,
+                            },
+                            {
+                              key: "perFoldIndependent",
+                              fallbackLabel: "分Fold独立评估（不跨折熔断）",
+                              row: haltComparison.perFoldIndependent,
+                            },
+                          ].map(({ key, fallbackLabel, row: modeRow }) => {
+                            const haltedList = modeRow.haltedFoldIndices ?? [];
+                            return (
+                              <tr key={key} className="hover:bg-hover/40">
+                                <td className="whitespace-nowrap px-3 py-2 font-medium text-ink">
+                                  {modeRow.label || fallbackLabel}
+                                </td>
+                                <td
+                                  className={cn(
+                                    "num whitespace-nowrap px-3 py-2 text-right font-semibold",
+                                    pnlColorClass(modeRow.totalReturnPct)
+                                  )}
+                                >
+                                  {isNum(modeRow.totalReturnPct)
+                                    ? formatPct(modeRow.totalReturnPct)
+                                    : "--"}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
+                                  {isNum(modeRow.maxDrawdownPct)
+                                    ? `${modeRow.maxDrawdownPct.toFixed(2)}%`
+                                    : "--"}
+                                  {isNum(modeRow.maxSingleFoldDdPct) ? (
+                                    <span className="ml-1 text-[10.5px] text-muted">
+                                      (单折 {modeRow.maxSingleFoldDdPct.toFixed(2)}%)
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
+                                  {modeRow.closedTrades}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
+                                  {isNum(modeRow.profitFactor)
+                                    ? modeRow.profitFactor.toFixed(2)
+                                    : "--"}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
+                                  {isNum(modeRow.tStat) ? modeRow.tStat.toFixed(2) : "--"}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
+                                  {isNum(modeRow.positiveFoldRatio)
+                                    ? `${(modeRow.positiveFoldRatio * 100).toFixed(1)}%`
+                                    : "--"}
+                                </td>
+                                <td className="num whitespace-nowrap px-3 py-2 text-[11px]">
+                                  {haltedList.length > 0 ? (
+                                    <span className="text-down">
+                                      {haltedList.map((idx) => `第${idx + 1}折`).join("、")}
+                                    </span>
+                                  ) : (
+                                    <span className="text-muted">无</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
                   ) : null}
 
-                  {viewFolds.length > 0 ? (
+                  {folds.length > 0 ? (
                     <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
-                        <span className="text-xs font-semibold text-ink">
-                          WFA 逐折明细{activeModeLabel ? `（${activeModeLabel}）` : ""}
-                        </span>
+                        <span className="text-xs font-semibold text-ink">WFA 逐折明细</span>
                       </div>
                       <table className="w-full text-left text-xs">
                         <thead className="bg-elevated/80 text-[11px] text-muted">
@@ -1125,31 +1001,29 @@ export function AntiOverfitReportDrawer({
                             </th>
                             {haltComparison ? (
                               <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
-                                {isIndepView ? "跨Fold熔断对照" : "分折独立 OOS"}
+                                分折独立 OOS
                               </th>
                             ) : null}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line-subtle">
-                          {viewFolds.map((f) => {
-                            const crossFold = crossFoldMode?.folds.find(
+                          {folds.map((f) => {
+                            const crossFold = crossFoldMode?.folds?.find(
                               (x) => x.foldIndex === f.foldIndex
                             );
-                            const indepFold = indepMode?.folds.find(
+                            const indepFold = indepMode?.folds?.find(
                               (x) => x.foldIndex === f.foldIndex
                             );
-                            const counterpart = isIndepView ? crossFold : indepFold;
-                            const badgeFold = isIndepView ? indepFold : crossFold;
                             return (
                               <tr key={f.foldIndex} className="hover:bg-hover/40">
                                 <td className="num whitespace-nowrap px-3 py-2 font-medium text-ink">
                                   <div className="flex items-center gap-1.5">
                                     <span>第 {f.foldIndex + 1} 折</span>
-                                    {badgeFold?.triggeredHalt ? (
+                                    {crossFold?.triggeredHalt ? (
                                       <Badge variant="down" className="px-1.5 py-0 text-[10px]">
                                         触发熔断
                                       </Badge>
-                                    ) : badgeFold?.haltedByPrevFold ? (
+                                    ) : crossFold?.haltedByPrevFold ? (
                                       <Badge variant="warn" className="px-1.5 py-0 text-[10px]">
                                         上折熔断停机
                                       </Badge>
@@ -1181,24 +1055,24 @@ export function AntiOverfitReportDrawer({
                                   {formatPct(f.oosReturnPct)}
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                  {f.oosMaxDdPct.toFixed(2)}%
+                                  {isNum(f.oosMaxDdPct) ? `${f.oosMaxDdPct.toFixed(2)}%` : "--"}
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
                                   {f.oosTrades}
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                  {f.oosProfitFactor.toFixed(2)}
+                                  {isNum(f.oosProfitFactor) ? f.oosProfitFactor.toFixed(2) : "--"}
                                 </td>
                                 {haltComparison ? (
                                   <td className="num whitespace-nowrap px-3 py-2 text-right text-[11px]">
-                                    {counterpart ? (
+                                    {indepFold ? (
                                       <div className="space-y-0.5">
-                                        <div className={cn("font-medium", pnlColorClass(counterpart.oosReturnPct))}>
-                                          {formatPct(counterpart.oosReturnPct)}
+                                        <div className={cn("font-medium", pnlColorClass(indepFold.oosReturnPct))}>
+                                          {formatPct(indepFold.oosReturnPct)}
                                         </div>
                                         <div className="text-[10px] text-muted">
-                                          DD {counterpart.oosMaxDdPct.toFixed(2)}% · {counterpart.oosTrades} 笔
-                                          {counterpart.halted ? " · 熔断" : ""}
+                                          DD {isNum(indepFold.oosMaxDdPct) ? `${indepFold.oosMaxDdPct.toFixed(2)}%` : "--"} · {indepFold.oosTrades} 笔
+                                          {indepFold.halted ? " · 熔断" : ""}
                                         </div>
                                       </div>
                                     ) : (
@@ -1341,16 +1215,16 @@ export function AntiOverfitReportDrawer({
 
                 <TabsContent value="attribution" className="mt-4 space-y-4">
                   <AttributionCharts
-                    regimes={viewRegime}
-                    symbols={viewSymbol}
-                    cost={viewCost}
+                    regimes={regimeMap}
+                    symbols={symbolMap}
+                    cost={cost}
                   />
 
-                  {cost || viewStress ? (
+                  {cost || stress ? (
                     <div className="grid gap-3 md:grid-cols-2">
                       <div className="rounded-lg border border-line bg-panel p-3">
                         <div className="mb-2 text-xs font-semibold text-ink">
-                          摩擦成本拆解（costBreakdown{activeModeLabel ? ` · ${activeModeLabel}` : ""}）
+                          摩擦成本拆解（costBreakdown）
                         </div>
                         <div className="divide-y divide-line-subtle text-xs">
                           <div className="flex justify-between py-1">
@@ -1360,11 +1234,9 @@ export function AntiOverfitReportDrawer({
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
-                            <span className="text-muted">手续费 / 占毛利比</span>
+                            <span className="text-muted">手续费</span>
                             <span className="num text-ink">
-                              {cost
-                                ? `${formatSignedUsdt(-Math.abs(cost.feeUsdt))} (${cost.feeShareOfGrossPct.toFixed(2)}%)`
-                                : "--"}
+                              {cost ? formatSignedUsdt(-Math.abs(cost.feeUsdt)) : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
@@ -1376,7 +1248,7 @@ export function AntiOverfitReportDrawer({
                           <div className="flex justify-between py-1">
                             <span className="text-muted">资金费率净额</span>
                             <span className="num text-ink">
-                              {cost ? formatSignedUsdt(cost.fundingNetUsdt) : "--"}
+                              {cost ? formatSignedUsdt(cost.fundingUsdt) : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
@@ -1395,46 +1267,56 @@ export function AntiOverfitReportDrawer({
 
                       <div className="rounded-lg border border-line bg-panel p-3">
                         <div className="mb-2 text-xs font-semibold text-ink">
-                          压力测试与分布指标（stress{activeModeLabel ? ` · ${activeModeLabel}` : ""}）
+                          压力测试与分布指标（stress）
                         </div>
                         <div className="divide-y divide-line-subtle text-xs">
                           <div className="flex justify-between py-1">
                             <span className="text-muted">盈利 Fold 占比</span>
                             <span className="num text-ink">
-                              {viewStress?.positiveFoldRatio !== undefined
-                                ? `${(viewStress.positiveFoldRatio * 100).toFixed(1)}%`
+                              {isNum(stress?.positiveFoldRatio)
+                                ? `${(stress.positiveFoldRatio * 100).toFixed(1)}%`
                                 : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
                             <span className="text-muted">正收益币种占比</span>
                             <span className="num text-ink">
-                              {viewStress?.positiveSymbolRatio !== undefined
-                                ? `${(viewStress.positiveSymbolRatio * 100).toFixed(1)}%`
+                              {isNum(stress?.positiveSymbolRatio)
+                                ? `${(stress.positiveSymbolRatio * 100).toFixed(1)}%${
+                                    isNum(stress.positiveSymbolCount) &&
+                                    isNum(stress.tradedSymbolCount) &&
+                                    isNum(stress.totalSymbolCount)
+                                      ? ` (${stress.positiveSymbolCount}/${stress.tradedSymbolCount} 活跃 · 总 ${stress.totalSymbolCount})`
+                                      : ""
+                                  }`
                                 : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
                             <span className="text-muted">单币最大盈利占比</span>
                             <span className="num text-ink">
-                              {viewStress?.maxSymbolProfitShare !== undefined
-                                ? `${(viewStress.maxSymbolProfitShare * 100).toFixed(1)}%`
+                              {isNum(stress?.maxSymbolProfitShare)
+                                ? `${(stress.maxSymbolProfitShare * 100).toFixed(1)}%`
                                 : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
                             <span className="text-muted">2x 滑点压测（收益 / PF）</span>
                             <span className="num text-ink">
-                              {viewStress
-                                ? `${formatPct(viewStress.doubleSlippageReturnPct)} / PF ${viewStress.doubleSlippageProfitFactor.toFixed(3)}`
+                              {stress && isNum(stress.doubleSlippageReturnPct) && isNum(stress.doubleSlippageProfitFactor)
+                                ? `${formatPct(stress.doubleSlippageReturnPct)} / PF ${stress.doubleSlippageProfitFactor.toFixed(3)}`
                                 : "--"}
                             </span>
                           </div>
                           <div className="flex justify-between py-1">
-                            <span className="text-muted">剔除前5%暴利（收益 / PF）</span>
+                            <span className="text-muted">
+                              {isNum(stress?.droppedTopTrades) && stress.droppedTopTrades > 0
+                                ? `剔除前${stress.droppedTopTrades}笔最大盈利（收益 / PF）`
+                                : "剔除极值暴利单（收益 / PF）"}
+                            </span>
                             <span className="num text-ink">
-                              {viewStress
-                                ? `${formatPct(viewStress.withoutTop5PctTradesReturnPct)} / PF ${viewStress.withoutTop5PctProfitFactor.toFixed(3)}`
+                              {stress && isNum(stress.withoutTop5PctTradesReturnPct) && isNum(stress.withoutTop5PctProfitFactor)
+                                ? `${formatPct(stress.withoutTop5PctTradesReturnPct)} / PF ${stress.withoutTop5PctProfitFactor.toFixed(3)}`
                                 : "--"}
                             </span>
                           </div>
@@ -1443,10 +1325,10 @@ export function AntiOverfitReportDrawer({
                     </div>
                   ) : null}
 
-                  {viewRegime.length > 0 ? (
+                  {regimeEntries.length > 0 ? (
                     <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                       <div className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">
-                        行情状态归因完整明细（regimeAttribution{activeModeLabel ? ` · ${activeModeLabel}` : ""}）
+                        行情状态归因明细（regimeAttribution）
                       </div>
                       <table className="w-full text-left text-xs">
                         <thead className="bg-elevated/80 text-[11px] text-muted">
@@ -1456,44 +1338,30 @@ export function AntiOverfitReportDrawer({
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">胜率</th>
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">PF</th>
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">净盈亏</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">亏损占比</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">平均持仓</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">止损率</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line-subtle">
-                          {viewRegime.map((r) => (
-                            <tr key={r.regime} className="hover:bg-hover/40">
+                          {regimeEntries.map(([regime, stat]) => (
+                            <tr key={regime} className="hover:bg-hover/40">
                               <td className="whitespace-nowrap px-3 py-2 text-ink">
-                                {REGIME_LABEL[r.regime] ?? r.regime}
+                                {REGIME_LABEL[regime] ?? regime}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {r.trades}
+                                {stat.trades}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {r.winRatePct.toFixed(2)}%
+                                {isNum(stat.winRatePct) ? `${stat.winRatePct.toFixed(2)}%` : "--"}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {r.profitFactor.toFixed(3)}
+                                {isNum(stat.profitFactor) ? stat.profitFactor.toFixed(3) : "--"}
                               </td>
                               <td
                                 className={cn(
                                   "num whitespace-nowrap px-3 py-2 text-right font-medium",
-                                  pnlColorClass(r.netPnlUsdt)
+                                  pnlColorClass(stat.netPnl)
                                 )}
                               >
-                                {formatSignedUsdt(r.netPnlUsdt)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {r.lossSharePct.toFixed(2)}%
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {r.avgHoldHours.toFixed(2)}h
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {r.stopLossRatePct !== undefined
-                                  ? `${r.stopLossRatePct.toFixed(2)}%`
-                                  : "--"}
+                                {formatSignedUsdt(stat.netPnl)}
                               </td>
                             </tr>
                           ))}
@@ -1502,10 +1370,10 @@ export function AntiOverfitReportDrawer({
                     </div>
                   ) : null}
 
-                  {viewSymbol.length > 0 ? (
+                  {symbolEntries.length > 0 ? (
                     <div className="overflow-x-auto rounded-lg border border-line bg-panel">
                       <div className="border-b border-line px-3 py-2 text-xs font-semibold text-ink">
-                        跨币种绩效与成本明细（symbolBreakdown{activeModeLabel ? ` · ${activeModeLabel}` : ""}）
+                        跨币种绩效明细（symbolBreakdown）
                       </div>
                       <table className="w-full text-left text-xs">
                         <thead className="bg-elevated/80 text-[11px] text-muted">
@@ -1515,42 +1383,30 @@ export function AntiOverfitReportDrawer({
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">胜率</th>
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">PF</th>
                             <th className="whitespace-nowrap px-3 py-2 text-right font-medium">净盈亏</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">资金费</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">滑点</th>
-                            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">单币回撤</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line-subtle">
-                          {viewSymbol.map((s) => (
-                            <tr key={s.symbol} className="hover:bg-hover/40">
+                          {symbolEntries.map(([symbol, stat]) => (
+                            <tr key={symbol} className="hover:bg-hover/40">
                               <td className="whitespace-nowrap px-3 py-2 font-mono font-medium text-ink">
-                                {s.symbol}
+                                {symbol}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {s.trades}
+                                {stat.trades}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {s.winRatePct.toFixed(2)}%
+                                {isNum(stat.winRatePct) ? `${stat.winRatePct.toFixed(2)}%` : "--"}
                               </td>
                               <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {s.profitFactor.toFixed(3)}
+                                {isNum(stat.profitFactor) ? stat.profitFactor.toFixed(3) : "--"}
                               </td>
                               <td
                                 className={cn(
                                   "num whitespace-nowrap px-3 py-2 text-right font-medium",
-                                  pnlColorClass(s.netPnlUsdt)
+                                  pnlColorClass(stat.netPnl)
                                 )}
                               >
-                                {formatSignedUsdt(s.netPnlUsdt)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {formatSignedUsdt(s.fundingNetUsdt)}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-muted">
-                                {formatSignedUsdt(-Math.abs(s.slippageUsdt))}
-                              </td>
-                              <td className="num whitespace-nowrap px-3 py-2 text-right text-ink">
-                                {s.maxDrawdownUsdt.toFixed(2)} U
+                                {formatSignedUsdt(stat.netPnl)}
                               </td>
                             </tr>
                           ))}
@@ -1560,15 +1416,8 @@ export function AntiOverfitReportDrawer({
                   ) : null}
                 </TabsContent>
 
-                <TabsContent value="ai" className="mt-4">
-                  <AiAuditTimeline
-                    decisions={detail.aiDecisions ?? []}
-                    rounds={detail.rounds ?? []}
-                  />
-                </TabsContent>
-
                 <TabsContent value="trades" className="mt-4 space-y-3">
-                  {viewOosMetrics || cost ? (
+                  {oosMetrics || cost ? (
                     <div className="inspector-grid-kpi">
                       <div className="rounded-md border border-line/70 bg-panel px-3 py-2.5">
                         <div className="text-[11px] text-muted">OOS 总交易次数</div>
@@ -1647,7 +1496,7 @@ export function AntiOverfitReportDrawer({
                       ]}
                     />
                     <span className="text-[11px] text-muted">
-                      明细展示 OOS {activeModeLabel ? `（${activeModeLabel}）` : "样本外"} Top 25
+                      明细展示 OOS 样本外 Top 20
                     </span>
                   </div>
                   {!activeTrades.length ? (
@@ -1683,19 +1532,19 @@ export function AntiOverfitReportDrawer({
                         </thead>
                         <tbody className="divide-y divide-line-subtle">
                           {activeTrades.map((t) => {
-                            const feeDrag = -Math.abs(Number(t.fee_usdt ?? 0));
-                            const slipDrag = -Math.abs(Number(t.slippage_usdt ?? 0));
-                            const fundImpact = Number(t.funding_usdt ?? 0);
+                            const feeDrag = -Math.abs(Number(t.feeUsdt ?? 0));
+                            const slipDrag = -Math.abs(Number(t.slippageUsdt ?? 0));
+                            const fundImpact = Number(t.fundingUsdt ?? 0);
                             const tradeFriction = feeDrag + slipDrag + fundImpact;
                             return (
-                              <tr key={t.trade_id} className="hover:bg-hover/40">
+                              <tr key={t.tradeId} className="hover:bg-hover/40">
                                 <td className="whitespace-nowrap px-3 py-2">
                                   <div className="font-mono font-medium text-ink">{t.symbol}</div>
                                   <div
-                                    title={t.trade_id}
+                                    title={t.tradeId}
                                     className="max-w-[140px] truncate font-mono text-[10px] text-muted"
                                   >
-                                    {t.trade_id}
+                                    {t.tradeId}
                                   </div>
                                 </td>
                                 <td className="whitespace-nowrap px-3 py-2">
@@ -1711,24 +1560,24 @@ export function AntiOverfitReportDrawer({
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-right">
                                   <div className="text-ink">
-                                    {formatPrice(t.entry_price)} → {formatPrice(t.exit_price)}
+                                    {formatPrice(t.entryPrice)} → {formatPrice(t.exitPrice)}
                                   </div>
                                   <div className="text-[10px] text-muted">
-                                    量 {t.qty} · 名义 {t.notional.toFixed(2)} U
+                                    量 {t.qty} · 名义 {Number(t.notional ?? 0).toFixed(2)} U
                                   </div>
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-right text-[10.5px] text-muted">
                                   <div>
-                                    ADX {t.entry_adx.toFixed(1)} · ATR {t.entry_atr_pct.toFixed(2)}%
+                                    ADX {Number(t.entryAdx ?? 0).toFixed(1)} · ATR {Number(t.entryAtrPct ?? 0).toFixed(2)}%
                                   </div>
-                                  <div>偏离 {t.stretch_atr.toFixed(2)} ATR</div>
+                                  <div>偏离 {Number(t.stretchAtr ?? 0).toFixed(2)} ATR</div>
                                 </td>
                                 <td
                                   className="num whitespace-nowrap px-3 py-2 text-right"
-                                  title={`毛盈亏 ${formatSignedUsdt(t.gross_pnl)} / 手续费 ${formatSignedUsdt(feeDrag)} / 滑点 ${formatSignedUsdt(slipDrag)} / 资金费 ${formatSignedUsdt(fundImpact)}`}
+                                  title={`毛盈亏 ${formatSignedUsdt(t.grossPnl)} / 手续费 ${formatSignedUsdt(feeDrag)} / 滑点 ${formatSignedUsdt(slipDrag)} / 资金费 ${formatSignedUsdt(fundImpact)}`}
                                 >
                                   <div className="text-[10.5px] text-muted">
-                                    毛 {formatSignedUsdt(t.gross_pnl)} · 损{" "}
+                                    毛 {formatSignedUsdt(t.grossPnl)} · 损{" "}
                                     <span className={pnlColorClass(tradeFriction)}>
                                       {formatSignedUsdt(tradeFriction)}
                                     </span>
@@ -1741,29 +1590,29 @@ export function AntiOverfitReportDrawer({
                                   <div
                                     className={cn(
                                       "font-semibold",
-                                      pnlColorClass(t.net_pnl)
+                                      pnlColorClass(t.netPnl)
                                     )}
                                   >
-                                    {formatSignedUsdt(t.net_pnl)}
+                                    {formatSignedUsdt(t.netPnl)}
                                   </div>
-                                  <div className={cn("text-[10.5px]", pnlColorClass(t.r_multiple))}>
-                                    {t.r_multiple.toFixed(2)}R
+                                  <div className={cn("text-[10.5px]", pnlColorClass(t.rMultiple))}>
+                                    {Number(t.rMultiple ?? 0).toFixed(2)}R
                                   </div>
                                 </td>
                                 <td className="num whitespace-nowrap px-3 py-2 text-[10.5px] text-muted">
                                   <div className="text-ink">
-                                    {formatDuration(Math.round(t.hold_hours * 3600))}
+                                    {formatDuration(Math.round(Number(t.holdHours ?? 0) * 3600))}
                                   </div>
                                   <div>
-                                    {formatFullTime(t.entry_ts)} → {formatFullTime(t.exit_ts)}
+                                    {formatFullTime(t.entryTs)} → {formatFullTime(t.exitTs)}
                                   </div>
                                 </td>
                                 <td className="max-w-[220px] px-3 py-2 text-[10.5px] text-muted">
-                                  <div className="truncate text-ink" title={t.entry_reason}>
-                                    开：{t.entry_reason || "--"}
+                                  <div className="truncate text-ink" title={t.entryReason}>
+                                    开：{t.entryReason || "--"}
                                   </div>
-                                  <div className="truncate" title={t.exit_reason}>
-                                    平：{t.exit_reason || "--"}
+                                  <div className="truncate" title={t.exitReason}>
+                                    平：{t.exitReason || "--"}
                                   </div>
                                 </td>
                               </tr>

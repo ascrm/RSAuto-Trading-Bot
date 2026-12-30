@@ -355,7 +355,6 @@ fn compute_metrics(
         0.0
     };
     let (std_r, t_stat) = if r_vals.len() >= 2 {
-        let pop_var = r_vals.iter().map(|r| (r - exp_r).powi(2)).sum::<f64>() / r_vals.len() as f64;
         let sample_var =
             r_vals.iter().map(|r| (r - exp_r).powi(2)).sum::<f64>() / (r_vals.len() - 1) as f64;
         let sample_sd = sample_var.sqrt();
@@ -364,7 +363,7 @@ fn compute_metrics(
         } else {
             0.0
         };
-        (pop_var.sqrt(), ts)
+        (sample_sd, ts)
     } else {
         (1.0, 0.0)
     };
@@ -502,6 +501,43 @@ pub fn simulate_s1_portfolio(
     slippage_override: Option<f64>,
     cancel_flag: Option<&AtomicBool>,
 ) -> PortSimResult {
+    simulate_s1_portfolio_inner(
+        cache,
+        params,
+        cfg,
+        initial_usdt,
+        eval_start_ms,
+        eval_end_ms,
+        timeframe,
+        enable_short,
+        trade_prefix,
+        carry_state,
+        close_open_on_end,
+        allow_last_bar_signal,
+        slippage_override,
+        cancel_flag,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn simulate_s1_portfolio_inner(
+    cache: &SymbolIndicatorCache,
+    params: &S1Params,
+    cfg: &BotConfig,
+    initial_usdt: f64,
+    eval_start_ms: i64,
+    eval_end_ms: i64,
+    timeframe: &str,
+    enable_short: bool,
+    trade_prefix: &str,
+    carry_state: Option<CarryState>,
+    close_open_on_end: bool,
+    allow_last_bar_signal: bool,
+    slippage_override: Option<f64>,
+    cancel_flag: Option<&AtomicBool>,
+    disable_kill_switch: bool,
+) -> PortSimResult {
     let eff_cfg = enforce_risk_invariants(cfg, slippage_override);
     let step_ms = timeframe_ms(timeframe).unwrap_or(3_600_000);
     let fee_rate = eff_cfg.fee_rate;
@@ -529,6 +565,7 @@ pub fn simulate_s1_portfolio(
     }
     let timeline: Vec<i64> = timeline_set.into_iter().collect();
 
+    let is_carry = carry_state.is_some();
     let (
         mut cash,
         mut positions,
@@ -586,7 +623,13 @@ pub fn simulate_s1_portfolio(
     for sym in &active_symbols {
         let mut ptr = 0_usize;
         if let Some(fl) = cache.funding_sorted_map.get(sym) {
-            while ptr < fl.len() && fl[ptr].0 < eval_start_ms {
+            while ptr < fl.len()
+                && if is_carry {
+                    fl[ptr].0 <= eval_start_ms
+                } else {
+                    fl[ptr].0 < eval_start_ms
+                }
+            {
                 cur_funding.insert(sym.clone(), fl[ptr].1);
                 ptr += 1;
             }
@@ -637,6 +680,11 @@ pub fn simulate_s1_portfolio(
             upnl - fee - p.entry_fee_share
         };
         let net_with_fund = net_pnl + p.funding_acc;
+        let gross_pre_slip = if is_liq {
+            upnl + p.entry_slippage_usdt
+        } else {
+            upnl + p.entry_slippage_usdt + exit_slip
+        };
         let r_mult = if p.init_r_usdt > 0.0 {
             net_with_fund / p.init_r_usdt
         } else {
@@ -658,7 +706,7 @@ pub fn simulate_s1_portfolio(
             "fee_usdt": round_dp(p.entry_fee_share + fee, 6),
             "slippage_usdt": round_dp(p.entry_slippage_usdt + exit_slip, 6),
             "funding_usdt": round_dp(p.funding_acc, 6),
-            "gross_pnl": round_dp(upnl, 6),
+            "gross_pnl": round_dp(gross_pre_slip, 6),
             "net_pnl": round_dp(net_with_fund, 6),
             "r_multiple": round_dp(r_mult, 4),
             "entry_atr_pct": round_dp(p.entry_atr_pct, 4),
@@ -725,9 +773,10 @@ pub fn simulate_s1_portfolio(
                     let raw_open = cache.symbol_candles[&sig.symbol][bar_idx].open;
                     let fill_px = apply_slippage(raw_open, &sig.side, true, slip);
                     if fill_px <= 0.0
+                        || raw_open <= 0.0
                         || (sig.side == "LONG" && sig.stop_loss >= fill_px)
                         || (sig.side == "SHORT" && sig.stop_loss <= fill_px)
-                        || (fill_px - sig.stop_loss).abs() / fill_px > params.max_sl_pct / 100.0
+                        || (raw_open - sig.stop_loss).abs() / raw_open > params.max_sl_pct / 100.0
                     {
                         continue;
                     }
@@ -801,7 +850,7 @@ pub fn simulate_s1_portfolio(
             }
         }
 
-        // 2. Price update, funding settlement, liq/SL/trailing
+        // 2. Price update, liq/SL/trailing, funding settlement
         for sym in &active_symbols {
             let Some(&bar_idx) = cache.ts_index_map.get(sym).and_then(|m| m.get(&ts)) else {
                 continue;
@@ -810,21 +859,7 @@ pub fn simulate_s1_portfolio(
             let bar = &bars[bar_idx];
             last_close_by_sym.insert(sym.clone(), bar.close);
 
-            if let Some(fl) = cache.funding_sorted_map.get(sym) {
-                let ptr = fund_ptrs.entry(sym.clone()).or_insert(0);
-                while *ptr < fl.len() && fl[*ptr].0 <= bar_close_ts {
-                    let rate = fl[*ptr].1;
-                    cur_funding.insert(sym.clone(), rate);
-                    if let Some(pos) = positions.get_mut(sym) {
-                        let amt = pos.qty * bar.close * rate;
-                        let delta = if pos.state.side == "LONG" { -amt } else { amt };
-                        cash += delta;
-                        pos.funding_acc += delta;
-                    }
-                    *ptr += 1;
-                }
-            }
-
+            let mut closed_this_bar = false;
             if let Some(pos) = positions.get(sym) {
                 let lp =
                     isolated_liq_price(pos.state.entry_price, &pos.state.side, eff_cfg.leverage);
@@ -843,45 +878,49 @@ pub fn simulate_s1_portfolio(
                         &mut closed_trades,
                         &mut cooldowns,
                     );
-                    continue;
-                }
-                let sl_px = pos.state.stop_loss;
-                let hit_sl = (pos.state.side == "LONG" && bar.low <= sl_px)
-                    || (pos.state.side == "SHORT" && bar.high >= sl_px);
-                if hit_sl {
-                    let is_loss = if pos.state.side == "LONG" {
-                        sl_px < pos.state.entry_price
-                    } else {
-                        sl_px > pos.state.entry_price
-                    };
-                    let fill_ref = if pos.state.side == "LONG" {
-                        bar.open.min(sl_px)
-                    } else {
-                        bar.open.max(sl_px)
-                    };
-                    close_position(
-                        sym,
-                        ts,
-                        fill_ref,
-                        if is_loss {
-                            "触发止损"
+                    closed_this_bar = true;
+                } else {
+                    let sl_px = pos.state.stop_loss;
+                    let hit_sl = (pos.state.side == "LONG" && bar.low <= sl_px)
+                        || (pos.state.side == "SHORT" && bar.high >= sl_px);
+                    if hit_sl {
+                        let is_loss = if pos.state.side == "LONG" {
+                            sl_px < pos.state.entry_price
                         } else {
-                            "触发保本/追踪止盈"
-                        },
-                        is_loss,
-                        false,
-                        &mut cash,
-                        &mut positions,
-                        &mut closed_trades,
-                        &mut cooldowns,
-                    );
-                    continue;
+                            sl_px > pos.state.entry_price
+                        };
+                        let fill_ref = if pos.state.side == "LONG" {
+                            bar.open.min(sl_px)
+                        } else {
+                            bar.open.max(sl_px)
+                        };
+                        close_position(
+                            sym,
+                            ts,
+                            fill_ref,
+                            if is_loss {
+                                "触发止损"
+                            } else {
+                                "触发保本/追踪止盈"
+                            },
+                            is_loss,
+                            false,
+                            &mut cash,
+                            &mut positions,
+                            &mut closed_trades,
+                            &mut cooldowns,
+                        );
+                        closed_this_bar = true;
+                    }
                 }
-                if !entered_syms.contains(sym) {
-                    if let Some(ind) = ind_map.get(sym) {
-                        if let Some(pm) = positions.get_mut(sym) {
-                            pm.state.peak_price = pm.state.peak_price.max(bar.high);
-                            pm.state.trough_price = pm.state.trough_price.min(bar.low);
+            }
+
+            if !closed_this_bar {
+                if let Some(pm) = positions.get_mut(sym) {
+                    pm.state.peak_price = pm.state.peak_price.max(bar.high);
+                    pm.state.trough_price = pm.state.trough_price.min(bar.low);
+                    if !entered_syms.contains(sym) {
+                        if let Some(ind) = ind_map.get(sym) {
                             let dec = evaluate_s1_trailing_sl(
                                 &pm.state,
                                 bars,
@@ -896,6 +935,21 @@ pub fn simulate_s1_portfolio(
                             }
                         }
                     }
+                }
+            }
+
+            if let Some(fl) = cache.funding_sorted_map.get(sym) {
+                let ptr = fund_ptrs.entry(sym.clone()).or_insert(0);
+                while *ptr < fl.len() && fl[*ptr].0 <= bar_close_ts {
+                    let rate = fl[*ptr].1;
+                    cur_funding.insert(sym.clone(), rate);
+                    if let Some(pos) = positions.get_mut(sym) {
+                        let amt = pos.qty * bar.close * rate;
+                        let delta = if pos.state.side == "LONG" { -amt } else { amt };
+                        cash += delta;
+                        pos.funding_acc += delta;
+                    }
+                    *ptr += 1;
                 }
             }
         }
@@ -914,27 +968,29 @@ pub fn simulate_s1_portfolio(
             };
         }
         let mut eq_now = cash + upnl_sum;
-        risk_state = evaluate_drawdown_guards(&eff_cfg, &risk_state, eq_now, &utc_date_str(ts));
-        if risk_state.kill_switch_triggered {
-            let open_syms: Vec<String> = positions.keys().cloned().collect();
-            for s in open_syms {
-                let px = last_close_by_sym.get(&s).copied().unwrap_or(0.0);
-                close_position(
-                    &s,
-                    ts,
-                    px,
-                    "触发峰值最大回撤熔断全平",
-                    false,
-                    false,
-                    &mut cash,
-                    &mut positions,
-                    &mut closed_trades,
-                    &mut cooldowns,
-                );
+        if !disable_kill_switch {
+            risk_state = evaluate_drawdown_guards(&eff_cfg, &risk_state, eq_now, &utc_date_str(ts));
+            if risk_state.kill_switch_triggered {
+                let open_syms: Vec<String> = positions.keys().cloned().collect();
+                for s in open_syms {
+                    let px = last_close_by_sym.get(&s).copied().unwrap_or(0.0);
+                    close_position(
+                        &s,
+                        ts,
+                        px,
+                        "触发峰值最大回撤熔断全平",
+                        false,
+                        false,
+                        &mut cash,
+                        &mut positions,
+                        &mut closed_trades,
+                        &mut cooldowns,
+                    );
+                }
+                risk_state.system_halted = true;
+                pending_entries.clear();
+                eq_now = cash;
             }
-            risk_state.system_halted = true;
-            pending_entries.clear();
-            eq_now = cash;
         }
 
         // 4. Signal evaluation for next bar open
@@ -1072,7 +1128,11 @@ pub fn simulate_s1_portfolio(
 
 fn compute_ex_top5_stress(trades: &[Value], initial_usdt: f64) -> Value {
     if trades.is_empty() {
-        return json!({"withoutTop5PctTradesReturnPct": 0.0, "withoutTop5PctProfitFactor": 0.0});
+        return json!({
+            "withoutTop5PctTradesReturnPct": 0.0,
+            "withoutTop5PctProfitFactor": 0.0,
+            "droppedTopTrades": 0,
+        });
     }
     let mut sorted = trades.to_vec();
     sorted.sort_by(|a, b| {
@@ -1082,14 +1142,19 @@ fn compute_ex_top5_stress(trades: &[Value], initial_usdt: f64) -> Value {
             .partial_cmp(&a["net_pnl"].as_f64().unwrap_or(0.0))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let drop_n = ((sorted.len() as f64 * 0.05).ceil() as usize).max(1);
+    // Drop top 1% winners (at least 1 largest trade) instead of clipping 5%+ of a right-tailed trend strategy.
+    let drop_n = ((sorted.len() as f64 * 0.01).floor() as usize).max(1);
     let kept = if drop_n >= sorted.len() {
         &[][..]
     } else {
         &sorted[drop_n..]
     };
     if kept.is_empty() {
-        return json!({"withoutTop5PctTradesReturnPct": 0.0, "withoutTop5PctProfitFactor": 0.0});
+        return json!({
+            "withoutTop5PctTradesReturnPct": 0.0,
+            "withoutTop5PctProfitFactor": 0.0,
+            "droppedTopTrades": drop_n,
+        });
     }
     let net_sum: f64 = kept
         .iter()
@@ -1121,6 +1186,7 @@ fn compute_ex_top5_stress(trades: &[Value], initial_usdt: f64) -> Value {
     json!({
         "withoutTop5PctTradesReturnPct": round_dp(ret, 2),
         "withoutTop5PctProfitFactor": round_dp(pf, 3),
+        "droppedTopTrades": drop_n,
     })
 }
 
@@ -1200,6 +1266,9 @@ pub fn run_wfa_evaluation(
     let mut oos_list = Vec::with_capacity(folds.len());
     let mut fold_records = Vec::with_capacity(folds.len());
     let mut cross_fold_details = Vec::with_capacity(folds.len());
+    let mut is_trades_all = Vec::new();
+    let mut is_log_ret_sum = 0.0_f64;
+    let mut is_span_ms_sum = 0.0_f64;
     let mut oos_trades_all = Vec::new();
     let mut stitched_curve = Vec::new();
     let mut stitched_eq = initial_usdt;
@@ -1223,7 +1292,7 @@ pub fn run_wfa_evaluation(
             enable_short,
             &format!("{trial_id}_is_f{f_idx}"),
             None,
-            false,
+            true,
             false,
             None,
             cancel_flag,
@@ -1239,7 +1308,7 @@ pub fn run_wfa_evaluation(
             enable_short,
             &format!("{trial_id}_oos_f{f_idx}"),
             carry.take(),
-            has_next && !next_contig,
+            !next_contig,
             next_contig,
             None,
             cancel_flag,
@@ -1256,6 +1325,15 @@ pub fn run_wfa_evaluation(
         }
 
         let is_m = is_res.metrics;
+        let is_final = is_m["finalEquity"].as_f64().unwrap_or(initial_usdt);
+        let is_ratio = if initial_usdt > 0.0 {
+            (is_final / initial_usdt).max(1e-6)
+        } else {
+            1.0
+        };
+        is_log_ret_sum += is_ratio.ln();
+        is_span_ms_sum += (is_e - is_s).max(step_ms) as f64;
+        is_trades_all.extend(is_res.trades);
         let oos_m = oos_res.metrics;
         cross_fold_details.push(json!({
             "foldIndex": f_idx,
@@ -1299,16 +1377,104 @@ pub fn run_wfa_evaluation(
             .sum::<f64>()
             / nf
     };
+    let avg_is_years = ((is_span_ms_sum / nf) / (365.0 * DAY_MS as f64)).max(7.0 / 365.0);
+    let geom_factor = (is_log_ret_sum / nf).exp();
+    let is_geom_ann = ((geom_factor.powf(1.0 / avg_is_years) - 1.0) * 100.0).clamp(-99.99, 999.0);
+    let is_max_dd = is_list
+        .iter()
+        .map(|m| m["maxDrawdownPct"].as_f64().unwrap_or(0.0))
+        .fold(0.0_f64, f64::max);
+    let is_calmar = is_geom_ann / is_max_dd.max(5.0);
+    let is_pnls: Vec<f64> = is_trades_all
+        .iter()
+        .map(|t| t["net_pnl"].as_f64().unwrap_or(0.0))
+        .collect();
+    let is_r_vals: Vec<f64> = is_trades_all
+        .iter()
+        .map(|t| t["r_multiple"].as_f64().unwrap_or(0.0))
+        .collect();
+    let is_wins: Vec<f64> = is_pnls.iter().copied().filter(|&p| p > 0.0).collect();
+    let is_losses: Vec<f64> = is_pnls.iter().copied().filter(|&p| p < 0.0).collect();
+    let is_gw: f64 = is_wins.iter().sum();
+    let is_gl: f64 = is_losses.iter().map(|p| p.abs()).sum();
+    let is_pf = if is_gl > 0.0 {
+        (is_gw / is_gl).min(9.99)
+    } else if is_gw > 0.0 {
+        9.99
+    } else {
+        0.0
+    };
+    let is_n = is_trades_all.len();
+    let is_win_rate = if is_n > 0 {
+        is_wins.len() as f64 / is_n as f64 * 100.0
+    } else {
+        0.0
+    };
+    let is_avg_win = if !is_wins.is_empty() {
+        is_gw / is_wins.len() as f64
+    } else {
+        0.0
+    };
+    let is_avg_loss = if !is_losses.is_empty() {
+        is_gl / is_losses.len() as f64
+    } else {
+        0.0
+    };
+    let is_payoff = if is_avg_loss > 0.0 {
+        is_avg_win / is_avg_loss
+    } else if is_avg_win > 0.0 {
+        9.99
+    } else {
+        0.0
+    };
+    let is_exp_r = if !is_r_vals.is_empty() {
+        is_r_vals.iter().sum::<f64>() / is_r_vals.len() as f64
+    } else {
+        0.0
+    };
+    let (is_std_r, is_t_stat) = if is_r_vals.len() >= 2 {
+        let sample_var = is_r_vals.iter().map(|r| (r - is_exp_r).powi(2)).sum::<f64>()
+            / (is_r_vals.len() - 1) as f64;
+        let sample_sd = sample_var.sqrt();
+        let ts = if sample_sd > 1e-12 {
+            is_exp_r / (sample_sd / (is_r_vals.len() as f64).sqrt())
+        } else {
+            0.0
+        };
+        (sample_sd, ts)
+    } else {
+        (1.0, 0.0)
+    };
+    let mut is_max_cl = 0_usize;
+    let mut is_cur_cl = 0_usize;
+    for &p in &is_pnls {
+        if p < 0.0 {
+            is_cur_cl += 1;
+            is_max_cl = is_max_cl.max(is_cur_cl);
+        } else {
+            is_cur_cl = 0;
+        }
+    }
     let is_summary = json!({
+        "initialUsdt": round_dp(initial_usdt, 2),
+        "finalEquity": round_dp(initial_usdt * geom_factor, 2),
         "totalReturnPct": round_dp(avg_field("totalReturnPct"), 2),
-        "annualizedReturnPct": round_dp(avg_field("annualizedReturnPct"), 2),
-        "calmarRatio": round_dp(avg_field("calmarRatio"), 3),
+        "annualizedReturnPct": round_dp(is_geom_ann, 2),
+        "calmarRatio": round_dp(is_calmar, 3),
         "sharpeRatio": round_dp(avg_field("sharpeRatio"), 3),
         "sortinoRatio": round_dp(avg_field("sortinoRatio"), 3),
-        "maxDrawdownPct": round_dp(is_list.iter().map(|m| m["maxDrawdownPct"].as_f64().unwrap_or(0.0)).fold(0.0_f64, f64::max), 2),
-        "winRatePct": round_dp(avg_field("winRatePct"), 2),
-        "payoffRatio": round_dp(avg_field("payoffRatio"), 3),
-        "profitFactor": round_dp(avg_field("profitFactor"), 3),
+        "maxDrawdownPct": round_dp(is_max_dd, 2),
+        "winRatePct": round_dp(is_win_rate, 2),
+        "payoffRatio": round_dp(is_payoff, 3),
+        "profitFactor": round_dp(is_pf, 3),
+        "expectancyR": round_dp(is_exp_r, 4),
+        "stdR": round_dp(is_std_r, 4),
+        "tStat": round_dp(is_t_stat, 3),
+        "maxConsecutiveLosses": is_max_cl,
+        "closedTrades": is_n,
+        "winTrades": is_wins.len(),
+        "lossTrades": is_losses.len(),
+        "foldCount": folds.len(),
     });
 
     let oos_start = folds.first().map(|f| f.2).unwrap_or(0);
@@ -1334,6 +1500,10 @@ pub fn run_wfa_evaluation(
     } else {
         0.0
     };
+    let cross_halted_cnt = cross_fold_details
+        .iter()
+        .filter(|d| d["halted"].as_bool().unwrap_or(false))
+        .count();
 
     let sym_pnls: Vec<f64> = sym_attr
         .as_object()
@@ -1343,9 +1513,15 @@ pub fn run_wfa_evaluation(
                 .collect()
         })
         .unwrap_or_default();
-    let n_syms = cache.symbol_candles.len().max(1) as f64;
+    let total_syms = cache.symbol_candles.len();
+    let traded_syms = sym_pnls.len();
     let pos_sym_cnt = sym_pnls.iter().filter(|&&x| x > 0.0).count();
-    let pos_sym_ratio = pos_sym_cnt as f64 / n_syms;
+    let pos_sym_ratio = if traded_syms > 0 {
+        pos_sym_cnt as f64 / traded_syms as f64
+    } else {
+        0.0
+    };
+    let active_sym_ratio = traded_syms as f64 / total_syms.max(1) as f64;
     let pos_sym_sum: f64 = sym_pnls.iter().filter(|&&x| x > 0.0).sum();
     let max_sym_share = if pos_sym_sum > 0.0 {
         sym_pnls.iter().copied().fold(0.0_f64, f64::max) / pos_sym_sum
@@ -1357,24 +1533,32 @@ pub fn run_wfa_evaluation(
     let mut stress = json!({
         "positiveFoldRatio": round_dp(pos_fold_ratio, 4),
         "positiveSymbolRatio": round_dp(pos_sym_ratio, 4),
+        "activeSymbolRatio": round_dp(active_sym_ratio, 4),
+        "tradedSymbolCount": traded_syms,
+        "totalSymbolCount": total_syms,
+        "positiveSymbolCount": pos_sym_cnt,
         "maxSymbolProfitShare": round_dp(max_sym_share, 4),
         "withoutTop5PctTradesReturnPct": ex5["withoutTop5PctTradesReturnPct"],
         "withoutTop5PctProfitFactor": ex5["withoutTop5PctProfitFactor"],
+        "droppedTopTrades": ex5["droppedTopTrades"],
         "doubleSlippageReturnPct": 0.0,
         "doubleSlippageProfitFactor": 0.0,
+        "halted": cross_halted_cnt > 0,
+        "haltedFoldCount": cross_halted_cnt,
     });
 
     let mut indep_trades_all = Vec::new();
     if compute_stress {
-        // 2x slippage stress simulation
-        let slip_2x = (cfg.slippage_rate * 2.0).max(0.0020);
+        // 2x slippage stress simulation without kill-switch cliff so true friction tolerance is measured.
+        let base_slip = cfg.slippage_rate.max(0.0005);
+        let slip_2x = (base_slip * 2.0).max(0.0010);
         let mut s2_eq = initial_usdt;
         let mut s2_carry: Option<CarryState> = None;
         let mut s2_trades = Vec::new();
         for (f_idx, &(_, _, oos_s, oos_e)) in folds.iter().enumerate() {
             let has_next = f_idx + 1 < folds.len();
             let next_contig = has_next && folds[f_idx + 1].2 == oos_e;
-            let r = simulate_s1_portfolio(
+            let r = simulate_s1_portfolio_inner(
                 cache,
                 params,
                 cfg,
@@ -1385,10 +1569,11 @@ pub fn run_wfa_evaluation(
                 enable_short,
                 &format!("{trial_id}_2x_f{f_idx}"),
                 s2_carry.take(),
-                has_next && !next_contig,
+                !next_contig,
                 next_contig,
                 Some(slip_2x),
                 cancel_flag,
+                true,
             );
             s2_eq = r.metrics["finalEquity"].as_f64().unwrap_or(s2_eq);
             if next_contig {

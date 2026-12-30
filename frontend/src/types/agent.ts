@@ -20,7 +20,6 @@ export interface OptimizerProposal {
   oosDays: number;
   embargoDays?: number;
   minOosTrades: number;
-  useAi: boolean;
   enableShort: boolean;
   initialUsdt: number;
   searchSpaceOverride?: SearchSpaceOverride;

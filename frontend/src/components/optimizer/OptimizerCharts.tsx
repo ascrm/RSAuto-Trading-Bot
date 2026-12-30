@@ -16,11 +16,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type {
+  OptimizerAttributionStat,
   OptimizerCostBreakdown,
   OptimizerNeighborhood,
-  OptimizerRegimeStat,
   OptimizerRound,
-  OptimizerSymbolStat,
   OptimizerTrial,
 } from "@/types/optimizer";
 import { getChartTheme } from "@/utils/chartTheme";
@@ -588,8 +587,8 @@ export function AttributionCharts({
   symbols,
   cost,
 }: {
-  regimes: OptimizerRegimeStat[];
-  symbols: OptimizerSymbolStat[];
+  regimes: Record<string, OptimizerAttributionStat>;
+  symbols: Record<string, OptimizerAttributionStat>;
   cost: OptimizerCostBreakdown | undefined;
 }) {
   const regChart = useEChart();
@@ -600,7 +599,8 @@ export function AttributionCharts({
     const chart = regChart.inst.current;
     if (!chart) return;
     const theme = getChartTheme();
-    if (!regimes.length) {
+    const entries = Object.entries(regimes ?? {});
+    if (!entries.length) {
       chart.clear();
       chart.setOption({
         title: {
@@ -626,46 +626,28 @@ export function AttributionCharts({
           borderColor: theme.borderBase,
           textStyle: { color: theme.textPrimary, fontSize: 12 },
         },
-        grid: { left: 56, right: 44, top: 32, bottom: 28 },
+        grid: { left: 56, right: 20, top: 32, bottom: 28 },
         xAxis: {
           type: "category",
-          data: regimes.map((r) => labelMap[r.regime] ?? r.regime),
+          data: entries.map(([regime]) => labelMap[regime] ?? regime),
           axisLabel: { color: theme.textSecondary, fontSize: 11 },
         },
-        yAxis: [
-          {
-            type: "value",
-            name: "净盈亏 (USDT)",
-            nameTextStyle: { color: theme.textSecondary, fontSize: 11 },
-            axisLabel: { color: theme.textSecondary, fontSize: 11 },
-            splitLine: { lineStyle: { color: theme.borderSubtle } },
-          },
-          {
-            type: "value",
-            name: "亏损占比%",
-            max: 100,
-            nameTextStyle: { color: theme.textSecondary, fontSize: 11 },
-            axisLabel: { color: theme.textSecondary, fontSize: 11 },
-            splitLine: { show: false },
-          },
-        ],
+        yAxis: {
+          type: "value",
+          name: "净盈亏 (USDT)",
+          nameTextStyle: { color: theme.textSecondary, fontSize: 11 },
+          axisLabel: { color: theme.textSecondary, fontSize: 11 },
+          splitLine: { lineStyle: { color: theme.borderSubtle } },
+        },
         series: [
           {
             name: "净盈亏 (USDT)",
             type: "bar",
             barMaxWidth: 32,
-            data: regimes.map((r) => ({
-              value: r.netPnlUsdt,
-              itemStyle: { color: r.netPnlUsdt >= 0 ? theme.up : theme.down },
+            data: entries.map(([, stat]) => ({
+              value: Number((stat.netPnl ?? 0).toFixed(2)),
+              itemStyle: { color: stat.netPnl >= 0 ? theme.up : theme.down },
             })),
-          },
-          {
-            name: "总亏损占比(%)",
-            type: "line",
-            yAxisIndex: 1,
-            data: regimes.map((r) => r.lossSharePct),
-            lineStyle: { color: theme.warn, width: 2 },
-            itemStyle: { color: theme.warn },
           },
         ],
       },
@@ -677,7 +659,8 @@ export function AttributionCharts({
     const chart = symChart.inst.current;
     if (!chart) return;
     const theme = getChartTheme();
-    if (!symbols.length) {
+    const entries = Object.entries(symbols ?? {}).sort((a, b) => b[1].netPnl - a[1].netPnl);
+    if (!entries.length) {
       chart.clear();
       chart.setOption({
         title: {
@@ -708,16 +691,16 @@ export function AttributionCharts({
         yAxis: {
           type: "category",
           inverse: true,
-          data: symbols.map((s) => s.symbol.replace("USDT", "")),
+          data: entries.map(([symbol]) => symbol.replace("USDT", "")),
           axisLabel: { color: theme.textSecondary, fontSize: 11 },
         },
         series: [
           {
             name: "净盈亏 (USDT)",
             type: "bar",
-            data: symbols.map((s) => ({
-              value: Number(s.netPnlUsdt.toFixed(2)),
-              itemStyle: { color: s.netPnlUsdt >= 0 ? theme.up : theme.down },
+            data: entries.map(([, stat]) => ({
+              value: Number((stat.netPnl ?? 0).toFixed(2)),
+              itemStyle: { color: stat.netPnl >= 0 ? theme.up : theme.down },
             })),
           },
         ],
@@ -744,10 +727,10 @@ export function AttributionCharts({
     }
     const items = [
       { name: "毛盈亏", val: cost.grossPnlUsdt, color: theme.accentSoft },
-      { name: "手续费", val: -Math.abs(cost.feeUsdt), color: theme.down },
-      { name: "滑点损耗", val: -Math.abs(cost.slippageUsdt), color: theme.warn },
-      { name: "资金费率净额", val: cost.fundingNetUsdt, color: cost.fundingNetUsdt >= 0 ? theme.up : theme.down },
-      { name: "净盈亏", val: cost.netPnlUsdt, color: cost.netPnlUsdt >= 0 ? theme.up : theme.down },
+      { name: "手续费", val: -Math.abs(cost.feeUsdt ?? 0), color: theme.down },
+      { name: "滑点损耗", val: -Math.abs(cost.slippageUsdt ?? 0), color: theme.warn },
+      { name: "资金费率净额", val: cost.fundingUsdt, color: (cost.fundingUsdt ?? 0) >= 0 ? theme.up : theme.down },
+      { name: "净盈亏", val: cost.netPnlUsdt, color: (cost.netPnlUsdt ?? 0) >= 0 ? theme.up : theme.down },
     ];
     chart.setOption(
       {
@@ -775,7 +758,7 @@ export function AttributionCharts({
             type: "bar",
             barMaxWidth: 34,
             data: items.map((i) => ({
-              value: Number(i.val.toFixed(2)),
+              value: Number((i.val ?? 0).toFixed(2)),
               itemStyle: { color: i.color },
             })),
           },
@@ -796,12 +779,7 @@ export function AttributionCharts({
         <div ref={symChart.ref} className="h-[260px] w-full" />
       </div>
       <div className="rounded-md border border-line bg-panel p-3">
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-xs font-semibold text-ink">实盘摩擦成本拆解（USDT）</span>
-          <span className="num text-[11px] text-muted">
-            费占比 {cost?.feeShareOfGrossPct?.toFixed(1) ?? "0.0"}%
-          </span>
-        </div>
+        <div className="mb-1 text-xs font-semibold text-ink">实盘摩擦成本拆解（USDT）</div>
         <div ref={costChart.ref} className="h-[260px] w-full" />
       </div>
     </div>

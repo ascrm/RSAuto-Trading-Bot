@@ -49,7 +49,6 @@ export function OptimizerProposalCard({
         oosDays: proposal.oosDays,
         embargoDays: proposal.embargoDays ?? 0,
         minOosTrades: proposal.minOosTrades,
-        useAi: proposal.useAi,
         enableShort: proposal.enableShort,
         initialUsdt: proposal.initialUsdt,
         searchSpaceOverride: proposal.searchSpaceOverride,
@@ -87,7 +86,6 @@ export function OptimizerProposalCard({
       oosDays: proposal.oosDays,
       embargoDays: proposal.embargoDays ?? 0,
       minOosTrades: proposal.minOosTrades,
-      useAi: proposal.useAi,
       enableShort: proposal.enableShort,
       initialUsdt: proposal.initialUsdt,
       searchSpaceOverride: proposal.searchSpaceOverride,
@@ -146,7 +144,7 @@ export function OptimizerProposalCard({
             方向/隔离：<strong className="text-ink">{proposal.enableShort ? "多空双边" : "仅做多"}{proposal.embargoDays ? ` · 隔离 ${proposal.embargoDays}d` : ""}</strong>
           </div>
           <div>
-            轮次/AI：<strong className="num text-ink">{proposal.maxRounds}×{proposal.trialsPerRound} · {proposal.useAi ? "开" : "关"}</strong>
+            轮次/试验：<strong className="num text-ink">{proposal.maxRounds} × {proposal.trialsPerRound}</strong>
           </div>
         </div>
 

@@ -1018,6 +1018,7 @@ async fn reg12_strategy_profile_hmac_tamper_and_single_active() {
             &json!({"totalReturnPct": 12.0}),
             &json!({"totalReturnPct": 8.0}),
             &json!({}),
+            0.0005,
         )
         .await
         .unwrap();
@@ -1032,6 +1033,7 @@ async fn reg12_strategy_profile_hmac_tamper_and_single_active() {
             &json!({"totalReturnPct": 15.0}),
             &json!({"totalReturnPct": 10.0}),
             &json!({}),
+            0.0005,
         )
         .await
         .unwrap();

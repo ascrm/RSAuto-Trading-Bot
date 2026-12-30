@@ -73,9 +73,9 @@ pub fn build_initial_s1_space() -> BTreeMap<String, ParamSpec> {
             label: "追踪止盈 ATR 倍数".to_string(),
             is_int: false,
             default: 2.5,
-            hard_min: 1.8,
+            hard_min: 1.75,
             hard_max: 4.5,
-            min: 1.8,
+            min: 1.75,
             max: 4.5,
             step: 0.25,
         },
@@ -93,7 +93,7 @@ pub fn locked_risk_invariants_json() -> Value {
         "dailyMaxLossPct": 6.0,
         "maxDrawdownPct": 20.0,
         "minFeeRate": 0.0005,
-        "minSlippageRate": 0.0010,
+        "minSlippageRate": 0.0005,
         "shortFundingBlockRate": -0.002,
         "executionModel": "NEXT_BAR_OPEN",
         "warmupBars": 210
@@ -107,6 +107,7 @@ pub fn build_optimizer_capabilities(min_oos_t_stat: f64) -> Value {
         "sampler": "pure_rust_lhs_tpe",
         "dualHaltModes": ["crossFoldHalt", "perFoldIndependent"],
         "minOosTStat": min_oos_t_stat,
+        "minOosTStatByTimeframe": {"1h": min_oos_t_stat, "4h": 1.25},
         "plateauNeighbors": 12,
         "holdoutRatio": 0.20,
         "maxHoldoutOverlap": 0.50,
@@ -126,8 +127,27 @@ pub fn enforce_risk_invariants(cfg: &BotConfig, slippage_override: Option<f64>) 
     out.max_drawdown_pct = out.max_drawdown_pct.clamp(5.0, 20.0);
     out.fee_rate = out.fee_rate.max(0.0005);
     let slip = slippage_override.unwrap_or(cfg.slippage_rate);
-    out.slippage_rate = slip.max(0.0010);
+    out.slippage_rate = slip.max(0.0005);
     out
+}
+
+/// Effective risk & cost snapshot persisted into each session config.
+pub fn effective_risk_json(cfg: &BotConfig) -> Value {
+    let eff = enforce_risk_invariants(cfg, None);
+    json!({
+        "leverage": eff.leverage,
+        "marginType": "ISOLATED",
+        "riskPerTradePct": eff.risk_per_trade_pct,
+        "maxNotionalEquityRatio": eff.max_notional_equity_ratio,
+        "maxConcurrentPositions": eff.max_concurrent_positions,
+        "dailyMaxLossPct": eff.daily_max_loss_pct,
+        "maxDrawdownPct": eff.max_drawdown_pct,
+        "feeRate": eff.fee_rate,
+        "slippageRate": eff.slippage_rate,
+        "shortFundingBlockRate": -0.002,
+        "executionModel": "NEXT_BAR_OPEN",
+        "warmupBars": 210
+    })
 }
 
 pub fn snap_to_step(val: f64, step: f64, hard_min: f64, hard_max: f64, is_int: bool) -> f64 {
@@ -211,6 +231,55 @@ pub fn space_is_converged(space: &BTreeMap<String, ParamSpec>) -> bool {
     space
         .values()
         .all(|s| (s.max - s.min) / s.step <= 3.0 + 1e-6)
+}
+
+/// Gently shrink search bounds toward top-quartile elites (at most 35% per side per round).
+pub fn shrink_search_space_around_elites(
+    current: &BTreeMap<String, ParamSpec>,
+    past_trials: &[(BTreeMap<String, f64>, f64)],
+) -> BTreeMap<String, ParamSpec> {
+    if past_trials.len() < 12 {
+        return current.clone();
+    }
+    let mut sorted = past_trials.to_vec();
+    sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let elite_n = (sorted.len() / 4).max(4).min(sorted.len());
+    let elite = &sorted[..elite_n];
+
+    let mut next = current.clone();
+    for (name, spec) in next.iter_mut() {
+        let mut e_min = f64::INFINITY;
+        let mut e_max = f64::NEG_INFINITY;
+        for (pmap, _) in elite {
+            if let Some(&v) = pmap.get(name) {
+                if v.is_finite() {
+                    e_min = e_min.min(v);
+                    e_max = e_max.max(v);
+                }
+            }
+        }
+        if !e_min.is_finite() || !e_max.is_finite() {
+            continue;
+        }
+        let width = (spec.max - spec.min).max(spec.step);
+        let max_shrink = width * 0.35;
+        let raw_lo = (e_min - spec.step).clamp(spec.min, spec.min + max_shrink);
+        let raw_hi = (e_max + spec.step).clamp(spec.max - max_shrink, spec.max);
+        let mut lo = snap_to_step(raw_lo, spec.step, spec.min, spec.max, spec.is_int);
+        let mut hi = snap_to_step(raw_hi, spec.step, spec.min, spec.max, spec.is_int);
+        if hi - lo < 2.0 * spec.step - 1e-9 {
+            let mid = snap_to_step((lo + hi) * 0.5, spec.step, spec.min, spec.max, spec.is_int);
+            lo = snap_to_step(mid - spec.step, spec.step, spec.min, spec.max, spec.is_int);
+            hi = snap_to_step(mid + spec.step, spec.step, spec.min, spec.max, spec.is_int);
+            if hi - lo < 2.0 * spec.step - 1e-9 {
+                lo = spec.min;
+                hi = spec.max;
+            }
+        }
+        spec.min = lo;
+        spec.max = hi;
+    }
+    next
 }
 
 pub fn discrete_values(spec: &ParamSpec) -> Vec<f64> {

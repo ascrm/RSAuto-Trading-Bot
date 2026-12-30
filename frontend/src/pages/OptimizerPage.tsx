@@ -645,7 +645,6 @@ export function OptimizerPage() {
         oosDays: Number(cfg.oosDays ?? 30),
         embargoDays: Number(cfg.embargoDays ?? 0),
         minOosTrades: Number(cfg.minOosTrades ?? 80),
-        useAi: cfg.useAi !== false,
         enableShort: cfg.enableShort !== false,
         initialUsdt: Number(cfg.initialUsdt ?? 500),
         searchSpaceOverride:

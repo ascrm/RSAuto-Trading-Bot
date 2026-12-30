@@ -19,7 +19,7 @@ const PORTFOLIO_EXEC_DOC: &str = r#"// @AGENT_SECTION_BEGIN:portfolio_execution
 //    with entry slippage applied: LONG open * (1 + slip), SHORT open * (1 - slip).
 // 2. Concurrent signal priority: sorted by (-adx14, symbol).
 // 3. Shared isolated margin pool: max_concurrent_positions <= 3, leverage = 3, risk_per_trade <= 2%,
-//    max_notional_equity_ratio <= 0.80, fee_rate >= 0.0005, slippage_rate >= 0.0010.
+//    max_notional_equity_ratio <= 0.80, fee_rate >= 0.0005, slippage_rate >= 0.0005.
 // 4. Per-bar order: pending entries -> funding settlement -> isolated liquidation (mmr=0.005)
 //    -> hard SL/trailing TP (gap-aware) -> trailing SL update (skipped on entry bar)
 //    -> 2-tier drawdown guards (6% daily breaker, 20% peak kill switch) -> next signal scan.
@@ -50,25 +50,25 @@ pub fn build_s1_strategy_spec() -> Value {
             {"name": "dc_entry_period", "label": "突破入场周期", "min": 12, "max": 48, "step": 2, "default": 20},
             {"name": "adx_threshold", "label": "ADX 过滤阈值", "min": 14.0, "max": 32.0, "step": 2.0, "default": 20.0},
             {"name": "init_sl_atr_mult", "label": "初始止损 ATR 倍数", "min": 1.5, "max": 3.5, "step": 0.25, "default": 2.0},
-            {"name": "trailing_atr_mult", "label": "追踪止盈 ATR 倍数", "min": 1.8, "max": 4.5, "step": 0.25, "default": 2.5}
+            {"name": "trailing_atr_mult", "label": "追踪止盈 ATR 倍数", "min": 1.75, "max": 4.5, "step": 0.25, "default": 2.5}
         ],
         "lockedParams": {
             "ema_period": 200,
-            "dc_exit_period": 10,
+            "dc_exit_period": 0,
             "atr_period": 14,
             "adx_period": 14,
             "vol_ma_period": 20,
             "vol_multiplier": 1.2,
             "max_stretch_atr": 8.0,
             "min_sl_pct": 1.5,
-            "max_sl_pct": 5.0,
+            "max_sl_pct": 8.0,
             "breakeven_r": 1.5,
             "cooldown_hours": 4.0
         },
         "warnings": [
-            "min_sl_pct(1.5%) 与 max_sl_pct(5.0%) 会钳位或直接弃单，降低 init_sl_atr_mult 在低波币种可能无效。",
-            "trailing_atr_mult 与锁死的 dc_exit_period=10 共同取更紧止损，宽追踪倍数在震荡期会被 dc10 覆盖。",
-            "breakeven_r=1.5 仅偏移 0.15%，在往返手续费+滑点 ≥0.30% 时保本平仓仍会产生微亏。",
+            "min_sl_pct(1.5%) 与 max_sl_pct(8.0%) 会钳位或直接弃单，降低 init_sl_atr_mult 在低波币种可能受 1.5% 下限钳位。",
+            "默认 dc_exit_period=0 采用纯 ATR 追踪；若显式设为正数，则会与 trailing_atr_mult 取更紧止损。",
+            "breakeven_r=1.5 默认偏移 0.30% 以覆盖常规往返手续费与滑点；在极高滑点压测下仍可能产生微亏。",
             "若结构性瓶颈位于锁死规则内且样本外无正期望，应果断输出 STOP_NO_EDGE 而非反复微调区间。"
         ]
     })

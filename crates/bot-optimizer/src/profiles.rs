@@ -76,10 +76,16 @@ impl StrategyProfileStore {
         oos_metrics: &Value,
         holdout_metrics: &Value,
         holdout_stress: &Value,
+        assumed_slippage_rate: f64,
     ) -> BotResult<Value> {
         let now_str = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let rand_hex = &Uuid::new_v4().simple().to_string()[..6];
         let profile_id = format!("{strategy}_{now_str}_{rand_hex}");
+        let eff_slip = if assumed_slippage_rate > 0.0 {
+            assumed_slippage_rate
+        } else {
+            0.0005
+        };
         let mut prof = json!({
             "profileId": profile_id,
             "strategy": strategy,
@@ -97,7 +103,7 @@ impl StrategyProfileStore {
                 "winRatePct": oos_metrics["winRatePct"].as_f64().unwrap_or(0.0),
                 "maxConsecutiveLosses": oos_metrics["maxConsecutiveLosses"].as_i64().unwrap_or(5),
                 "oosMaxDrawdownPct": oos_metrics["maxDrawdownPct"].as_f64().unwrap_or(0.0),
-                "assumedSlippageRate": 0.0010,
+                "assumedSlippageRate": eff_slip,
             },
             "holdoutSummary": {
                 "metrics": holdout_metrics,

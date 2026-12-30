@@ -1,13 +1,14 @@
-use crate::ai_advisor::AiOptimizerAdvisor;
 use crate::portfolio_sim::{build_wfa_folds, run_wfa_evaluation, SymbolIndicatorCache};
 use crate::profiles::StrategyProfileStore;
 use crate::scoring::{
-    compute_plateau_score, compute_single_utility, evaluate_hard_gate, evaluate_promotion_gate,
-    generate_neighbors, NeighborEval, MIN_OOS_T_STAT,
+    compute_plateau_score, compute_single_utility, evaluate_hard_gate,
+    evaluate_promotion_gate_with_t_stat, generate_neighbors, min_oos_t_stat_for_timeframe,
+    NeighborEval,
 };
 use crate::search::{
     apply_search_space_override, build_initial_s1_space, build_s1_params, default_s1_param_map,
-    discrete_values, param_key, sample_candidates, space_is_converged, space_to_json, ParamSpec,
+    discrete_values, effective_risk_json, enforce_risk_invariants, param_key, sample_candidates,
+    shrink_search_space_around_elites, space_is_converged, space_to_json, ParamSpec,
 };
 use crate::vault::{check_and_seal_holdout, SplitSpec, VaultSealedMarketReader};
 use bot_bus::{BusAdapter, PUB_OPTIMIZER};
@@ -15,10 +16,11 @@ use bot_core::S1Params;
 use bot_domain::config::{
     timeframe_ms, to_binance_symbol, BotConfig, EnvSettings, DEFAULT_S1_POOL,
 };
-use bot_domain::dto::CreateOptimizerSessionRequest;
+use bot_domain::dto::{CreateOptimizerSessionRequest, KLineBar};
 use bot_domain::error::{BotError, BotResult};
 use bot_exchange::BinanceRestClient;
-use bot_storage::{now_ms, MarketDataStore, SqliteRepository};
+use bot_storage::market_store::EIGHT_HOUR_MS;
+use bot_storage::{find_missing_ranges, now_ms, MarketDataStore, SqliteRepository};
 use chrono::Utc;
 use dashmap::DashMap;
 use rayon::prelude::*;
@@ -28,7 +30,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{RwLock, Semaphore};
-use tracing::{info, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -169,6 +171,7 @@ impl OptimizerOrchestrator {
             .await
             .map_err(|e| BotError::bad_request("INVALID_OPTIMIZER_PARAMS", e.to_string()))?;
 
+        let min_t_stat = min_oos_t_stat_for_timeframe(&req.timeframe);
         let cfg_json = json!({
             "strategy": req.strategy,
             "timeframe": req.timeframe,
@@ -180,10 +183,12 @@ impl OptimizerOrchestrator {
             "oosDays": oos_days,
             "embargoDays": embargo_days,
             "minOosTrades": min_oos_trades,
-            "useAi": req.use_ai,
+            "minOosTStat": min_t_stat,
             "enableShort": req.enable_short,
             "initialUsdt": initial_usdt,
             "searchSpace": space_to_json(&init_space),
+            "searchSpaceOverride": req.search_space_override,
+            "lockedRisk": effective_risk_json(runtime_cfg),
         });
         self.repo
             .create_opt_session(
@@ -215,12 +220,14 @@ impl OptimizerOrchestrator {
         let spec_c = spec.clone();
         let cfg_c = runtime_cfg.clone();
         let init_sp_c = init_space.clone();
+        let cfg_json_c = cfg_json.clone();
         tokio::spawn(async move {
             let _permit = me.session_sem.acquire().await;
             me.run_session_loop(
                 &sid_c,
                 &spec_c,
                 &cfg_c,
+                cfg_json_c,
                 init_sp_c,
                 max_rounds,
                 trials_per_round,
@@ -228,7 +235,6 @@ impl OptimizerOrchestrator {
                 oos_days,
                 embargo_days,
                 min_oos_trades,
-                req.use_ai,
                 req.enable_short,
                 initial_usdt,
                 cancel_flag,
@@ -278,12 +284,207 @@ impl OptimizerOrchestrator {
         self.bus.publish(PUB_OPTIMIZER, p).await;
     }
 
+    async fn mark_canceled(&self, sid: &str, round_idx: u32, max_rounds: u32) {
+        let _ = self
+            .repo
+            .update_opt_session(
+                sid,
+                Some("CANCELED"),
+                Some(round_idx as i64),
+                None,
+                None,
+                None,
+                None,
+                Some("用户取消"),
+            )
+            .await;
+        self.emit_progress(sid, "CANCELED", round_idx, max_rounds, 100, "已取消", None, "")
+            .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_symbol_market_data(
+        &self,
+        rest: &BinanceRestClient,
+        symbol: &str,
+        timeframe: &str,
+        step_ms: i64,
+        start_ms: i64,
+        end_ms: i64,
+        cancel_flag: Option<&AtomicBool>,
+    ) {
+        const KLINE_PAGE_LIMIT: usize = 1500;
+        const FUNDING_PAGE_LIMIT: usize = 1000;
+        const MAX_PAGES_PER_RANGE: usize = 32;
+
+        // Step A: Incrementally sync futures klines
+        let existing_kline_ts: Vec<i64> = {
+            let store = self.store.clone();
+            let sym = symbol.to_string();
+            let tf = timeframe.to_string();
+            tokio::task::spawn_blocking(move || {
+                store
+                    .load_klines(&sym, &tf, start_ms, end_ms, "futures")
+                    .map(|rows| rows.into_iter().map(|b| b.ts).collect())
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        };
+
+        let missing_klines =
+            find_missing_ranges(&existing_kline_ts, start_ms, end_ms, step_ms, 2.0, false);
+        let mut fetched_klines: Vec<KLineBar> = Vec::new();
+        for (r_start, r_end) in missing_klines {
+            let mut cursor = r_start;
+            for _ in 0..MAX_PAGES_PER_RANGE {
+                if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                    return;
+                }
+                if cursor > r_end {
+                    break;
+                }
+                let bars = match rest
+                    .fetch_klines(
+                        symbol,
+                        timeframe,
+                        KLINE_PAGE_LIMIT,
+                        "futures",
+                        Some(cursor),
+                        Some(r_end),
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!(symbol = %symbol, timeframe = %timeframe, error = %e, "同步合约 K 线失败");
+                        break;
+                    }
+                };
+                if bars.is_empty() {
+                    break;
+                }
+                let count = bars.len();
+                let last_ts = bars.iter().map(|b| b.ts).max().unwrap_or(cursor);
+                fetched_klines.extend(
+                    bars.into_iter()
+                        .filter(|b| b.ts > 0 && b.ts >= r_start && b.ts <= r_end),
+                );
+                let next = last_ts.saturating_add(step_ms);
+                if count < KLINE_PAGE_LIMIT || next <= cursor || next > r_end {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+
+        let has_klines = !existing_kline_ts.is_empty() || !fetched_klines.is_empty();
+        if !fetched_klines.is_empty() {
+            let store = self.store.clone();
+            let sym = symbol.to_string();
+            let tf = timeframe.to_string();
+            match tokio::task::spawn_blocking(move || {
+                store.write_klines(&sym, &tf, "futures", &fetched_klines)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    warn!(symbol = %symbol, timeframe = %timeframe, error = %e, "写入合约 K 线缓存失败");
+                }
+                Err(e) => {
+                    warn!(symbol = %symbol, timeframe = %timeframe, error = %e, "写入合约 K 线任务异常");
+                }
+            }
+        }
+        if !has_klines || cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return;
+        }
+
+        // Step B: Incrementally sync futures funding rates
+        let existing_fund_ts: Vec<i64> = {
+            let store = self.store.clone();
+            let sym = symbol.to_string();
+            tokio::task::spawn_blocking(move || {
+                store
+                    .load_funding_rates(&sym, start_ms, end_ms)
+                    .map(|rows| rows.into_iter().map(|r| r.ts).collect())
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        };
+
+        let missing_funding =
+            find_missing_ranges(&existing_fund_ts, start_ms, end_ms, EIGHT_HOUR_MS, 2.5, false);
+        let mut fetched_funding = Vec::new();
+        for (r_start, r_end) in missing_funding {
+            let mut cursor = r_start;
+            for _ in 0..MAX_PAGES_PER_RANGE {
+                if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                    return;
+                }
+                if cursor > r_end {
+                    break;
+                }
+                let rows = match rest
+                    .fetch_funding_rate_hist(
+                        symbol,
+                        FUNDING_PAGE_LIMIT,
+                        Some(cursor),
+                        Some(r_end),
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!(symbol = %symbol, error = %e, "同步资金费率失败");
+                        break;
+                    }
+                };
+                if rows.is_empty() {
+                    break;
+                }
+                let count = rows.len();
+                let last_ts = rows.iter().map(|r| r.ts).max().unwrap_or(cursor);
+                fetched_funding.extend(
+                    rows.into_iter()
+                        .filter(|r| r.ts > 0 && r.ts >= r_start && r.ts <= r_end),
+                );
+                let next = last_ts.saturating_add(1);
+                if count < FUNDING_PAGE_LIMIT || next <= cursor || next > r_end {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+
+        if !fetched_funding.is_empty() {
+            let store = self.store.clone();
+            let sym = symbol.to_string();
+            match tokio::task::spawn_blocking(move || {
+                store.write_funding_rates(&sym, &fetched_funding)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    warn!(symbol = %symbol, error = %e, "写入资金费率缓存失败");
+                }
+                Err(e) => {
+                    warn!(symbol = %symbol, error = %e, "写入资金费率任务异常");
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_session_loop(
         &self,
         sid: &str,
         spec: &SplitSpec,
         runtime_cfg: &BotConfig,
+        mut session_cfg: Value,
         mut current_space: BTreeMap<String, ParamSpec>,
         max_rounds: u32,
         trials_per_round: usize,
@@ -291,17 +492,55 @@ impl OptimizerOrchestrator {
         oos_days: u32,
         embargo_days: u32,
         min_oos_trades: usize,
-        use_ai: bool,
         enable_short: bool,
         initial_usdt: f64,
         cancel_flag: Arc<AtomicBool>,
     ) {
+        let min_t_stat = min_oos_t_stat_for_timeframe(&spec.timeframe);
+        let warmup_ms = spec.warmup_bars as i64 * spec.step_ms;
+        let sync_start = spec.start_ms - warmup_ms;
+        let sync_end = spec.holdout_end_ms;
+        let rest = self.rest.read().await.clone();
+        let total_syms = spec.symbols.len().max(1);
+        for (idx, sym) in spec.symbols.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                self.mark_canceled(sid, 0, max_rounds).await;
+                return;
+            }
+            let pct = 3 + ((idx as i64 * 12) / total_syms as i64);
+            self.emit_progress(
+                sid,
+                "RUNNING",
+                0,
+                max_rounds,
+                pct,
+                &format!("同步行情缓存 ({}/{}) {sym}", idx + 1, spec.symbols.len()),
+                None,
+                "",
+            )
+            .await;
+            self.sync_symbol_market_data(
+                &rest,
+                sym,
+                &spec.timeframe,
+                spec.step_ms,
+                sync_start,
+                sync_end,
+                Some(&cancel_flag),
+            )
+            .await;
+        }
+        if cancel_flag.load(Ordering::Relaxed) {
+            self.mark_canceled(sid, 0, max_rounds).await;
+            return;
+        }
+
         self.emit_progress(
             sid,
             "RUNNING",
             0,
             max_rounds,
-            5,
+            16,
             "加载本地行情缓存",
             None,
             "",
@@ -316,6 +555,9 @@ impl OptimizerOrchestrator {
                 let mut sym_candles = BTreeMap::new();
                 let mut sym_funding = BTreeMap::new();
                 let warmup_ms = sp.warmup_bars as i64 * sp.step_ms;
+                let dev_bars = ((sp.dev_end_ms - sp.start_ms) / sp.step_ms).max(1) as usize;
+                let min_dev_bars = ((dev_bars as f64 * 0.70) as usize).max(300);
+                let max_start_ts = sp.start_ms + (sp.dev_end_ms - sp.start_ms) / 5;
                 for sym in &sp.symbols {
                     if let Ok(bars) = reader.load_klines(
                         sym,
@@ -323,7 +565,8 @@ impl OptimizerOrchestrator {
                         sp.start_ms - warmup_ms,
                         sp.dev_end_ms,
                     ) {
-                        if bars.len() >= 300 {
+                        let covers_start = bars.first().is_some_and(|b| b.ts <= max_start_ts);
+                        if bars.len() >= min_dev_bars && covers_start {
                             let f = reader
                                 .load_funding_rates(sym, sp.start_ms - warmup_ms, sp.dev_end_ms)
                                 .unwrap_or_default();
@@ -359,8 +602,9 @@ impl OptimizerOrchestrator {
 
         if sym_candles.len() < 3 {
             let msg = format!(
-                "可用历史币种不足 3 个（当前 {} 个），请先同步行情数据",
-                sym_candles.len()
+                "自动同步后可用历史币种仍不足 3 个（当前 {} 个，单币需覆盖 DEV 区间前 20% 起点且 ≥70% {} K线并不少于 300 根），请检查代理连通性或确认所选标的为上线时间足够的币安永续合约",
+                sym_candles.len(),
+                spec.timeframe
             );
             let _ = self
                 .repo
@@ -380,6 +624,7 @@ impl OptimizerOrchestrator {
             return;
         }
 
+        // Warmup bars were already fetched before spec.start_ms; pass 0 to avoid double-deducting warmup.
         let folds = build_wfa_folds(
             spec.start_ms,
             spec.dev_end_ms,
@@ -387,7 +632,7 @@ impl OptimizerOrchestrator {
             oos_days,
             oos_days,
             embargo_days,
-            210 * spec.step_ms,
+            0,
         );
         if folds.is_empty() {
             let msg = "WFA 滚动窗口为空，请拉长回溯期或缩短 IS/OOS 天数";
@@ -397,6 +642,22 @@ impl OptimizerOrchestrator {
                 .await;
             return;
         }
+        let eff_symbols: Vec<String> = sym_candles.keys().cloned().collect();
+        if let Some(obj) = session_cfg.as_object_mut() {
+            obj.insert("effectiveSymbols".to_string(), json!(eff_symbols));
+            if let Some(&(is_s, is_e, oos_s, oos_e)) = folds.first() {
+                obj.insert(
+                    "effectiveIsDays".to_string(),
+                    json!(((is_e - is_s) as f64 / 86_400_000.0).round() as i64),
+                );
+                obj.insert(
+                    "effectiveOosDays".to_string(),
+                    json!(((oos_e - oos_s) as f64 / 86_400_000.0).round() as i64),
+                );
+            }
+            obj.insert("effectiveFolds".to_string(), json!(folds.len()));
+        }
+        let _ = self.repo.update_opt_session_config(sid, &session_cfg).await;
 
         let dc_periods: Vec<usize> = discrete_values(&current_space["dc_entry_period"])
             .into_iter()
@@ -409,8 +670,6 @@ impl OptimizerOrchestrator {
             &S1Params::default(),
         ));
 
-        let env_s = self.env.read().await.clone();
-        let advisor = AiOptimizerAdvisor::from_env(&env_s);
         let mut past_trials: Vec<(BTreeMap<String, f64>, f64)> = Vec::new();
         let mut global_best: Option<Value> = None;
         let mut prev_best_score: Option<f64> = None;
@@ -418,21 +677,7 @@ impl OptimizerOrchestrator {
 
         for r_idx in 0..max_rounds {
             if cancel_flag.load(Ordering::Relaxed) {
-                let _ = self
-                    .repo
-                    .update_opt_session(
-                        sid,
-                        Some("CANCELED"),
-                        Some(r_idx as i64),
-                        None,
-                        None,
-                        None,
-                        None,
-                        Some("用户取消"),
-                    )
-                    .await;
-                self.emit_progress(sid, "CANCELED", r_idx, max_rounds, 100, "已取消", None, "")
-                    .await;
+                self.mark_canceled(sid, r_idx, max_rounds).await;
                 return;
             }
 
@@ -460,11 +705,16 @@ impl OptimizerOrchestrator {
                 100 + (r_idx as u64) * 31,
                 &past_trials,
             );
+            let def_map = default_s1_param_map();
+            let def_key = param_key(&def_map);
             if r_idx == 0 {
-                let def = default_s1_param_map();
-                let dk = param_key(&def);
-                if !cands.iter().any(|c| param_key(c) == dk) {
-                    cands.insert(0, def);
+                let def_in_space = def_map.iter().all(|(k, &v)| {
+                    current_space
+                        .get(k)
+                        .is_some_and(|sp| v >= sp.min - 1e-9 && v <= sp.max + 1e-9)
+                });
+                if def_in_space && !cands.iter().any(|c| param_key(c) == def_key) {
+                    cands.insert(0, def_map);
                 }
             }
 
@@ -478,6 +728,7 @@ impl OptimizerOrchestrator {
             let cancel_c = cancel_flag.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             let cands_c = cands.clone();
+            let def_key_c = def_key;
 
             pool.spawn(move || {
                 type TrialEvalTuple = (usize, Value, f64, Vec<Value>, Vec<Value>, Vec<Value>);
@@ -508,7 +759,7 @@ impl OptimizerOrchestrator {
                                 &wfa.oos_metrics,
                                 &wfa.stress,
                                 min_oos_trades,
-                                MIN_OOS_T_STAT,
+                                min_t_stat,
                             );
                             let s_score = compute_single_utility(
                                 &wfa.is_metrics,
@@ -524,7 +775,7 @@ impl OptimizerOrchestrator {
                                 min_oos_trades,
                                 false,
                             );
-                            let kind = if r_idx == 0 && c_idx == 0 {
+                            let kind = if r_idx == 0 && param_key(pmap) == def_key_c {
                                 "BASELINE"
                             } else {
                                 "SEARCH"
@@ -588,10 +839,11 @@ impl OptimizerOrchestrator {
             });
 
             let top_k = evaluated.len().min(5);
-            let mut round_best_score = -999.0_f64;
+            let mut round_best_rank: Option<(bool, bool, f64)> = None;
             let mut round_best_trial: Option<Value> = None;
 
             for (k_idx, item) in evaluated.iter_mut().enumerate() {
+                let raw_single = item.1["singleScore"].as_f64().unwrap_or(-9.0);
                 if k_idx < top_k && !cancel_flag.load(Ordering::Relaxed) {
                     let center_map: BTreeMap<String, f64> =
                         serde_json::from_value(item.1["params"].clone()).unwrap_or_default();
@@ -671,18 +923,28 @@ impl OptimizerOrchestrator {
                         .repo
                         .save_opt_trades(sid, tid, "oos_independent", &item.5)
                         .await;
+                    // Only plateau-evaluated top-K trials may compete for round/global best.
+                    let rk = trial_rank(&item.1, min_oos_trades, min_t_stat);
+                    let better = match round_best_rank {
+                        None => true,
+                        Some(cur) => {
+                            rk.0 > cur.0
+                                || (rk.0 == cur.0 && rk.1 > cur.1)
+                                || (rk.0 == cur.0 && rk.1 == cur.1 && rk.2 > cur.2)
+                        }
+                    };
+                    if better {
+                        round_best_rank = Some(rk);
+                        round_best_trial = Some(item.1.clone());
+                    }
                 }
                 let _ = self.repo.save_opt_trial(&item.1).await;
                 let pmap: BTreeMap<String, f64> =
                     serde_json::from_value(item.1["params"].clone()).unwrap_or_default();
-                let sc = item.1["compositeScore"].as_f64().unwrap_or(-1.0);
-                past_trials.push((pmap, sc));
-                if sc > round_best_score {
-                    round_best_score = sc;
-                    round_best_trial = Some(item.1.clone());
-                }
+                past_trials.push((pmap, raw_single));
             }
 
+            let round_best_score = round_best_rank.map(|r| r.2).unwrap_or(-999.0);
             if let Some(rb) = &round_best_trial {
                 let r_tid = rb["trialId"].as_str().unwrap_or("");
                 let _ = self
@@ -699,11 +961,19 @@ impl OptimizerOrchestrator {
                         &format!("Round {} best {r_tid} J={round_best_score:.4}", r_idx + 1),
                     )
                     .await;
-                let cur_best_sc = global_best
-                    .as_ref()
-                    .and_then(|g| g["compositeScore"].as_f64())
-                    .unwrap_or(-999.0);
-                if round_best_score > cur_best_sc {
+                let rb_rank = trial_rank(rb, min_oos_trades, min_t_stat);
+                let replace_global = match &global_best {
+                    None => true,
+                    Some(g) => {
+                        let g_rank = trial_rank(g, min_oos_trades, min_t_stat);
+                        rb_rank.0 > g_rank.0
+                            || (rb_rank.0 == g_rank.0 && rb_rank.1 > g_rank.1)
+                            || (rb_rank.0 == g_rank.0
+                                && rb_rank.1 == g_rank.1
+                                && rb_rank.2 > g_rank.2)
+                    }
+                };
+                if replace_global {
                     global_best = Some(rb.clone());
                 }
                 let _ = self
@@ -723,35 +993,23 @@ impl OptimizerOrchestrator {
                     .await;
             }
 
-            if let Some(prev) = prev_best_score {
-                let rel_imp = (round_best_score - prev) / prev.abs().max(0.05);
-                if rel_imp < 0.02 {
-                    stagnant_rounds += 1;
-                } else {
-                    stagnant_rounds = 0;
+            if round_best_trial.is_some() {
+                if let Some(prev) = prev_best_score {
+                    let rel_imp = (round_best_score - prev) / prev.abs().max(0.05);
+                    if rel_imp < 0.02 {
+                        stagnant_rounds += 1;
+                    } else {
+                        stagnant_rounds = 0;
+                    }
                 }
+                prev_best_score = Some(round_best_score);
             }
-            prev_best_score = Some(round_best_score);
 
             if r_idx + 1 >= max_rounds || stagnant_rounds >= 2 || space_is_converged(&current_space)
             {
                 break;
             }
-
-            if use_ai && advisor.is_configured() {
-                if let Some(rb) = &round_best_trial {
-                    if let Some((dec, next_sp)) = advisor
-                        .advise_next_round(&self.repo, sid, r_idx as i64, &current_space, rb)
-                        .await
-                    {
-                        if dec.action == "STOP_AND_PROMOTE" || dec.action == "STOP_NO_EDGE" {
-                            info!(session = sid, action = %dec.action, "AI Advisor 建议提前停止搜索");
-                            break;
-                        }
-                        current_space = next_sp;
-                    }
-                }
-            }
+            current_space = shrink_search_space_around_elites(&current_space, &past_trials);
         }
 
         let Some(best) = global_best else {
@@ -771,7 +1029,7 @@ impl OptimizerOrchestrator {
             return;
         };
 
-        let gate = evaluate_promotion_gate(&best, min_oos_trades);
+        let gate = evaluate_promotion_gate_with_t_stat(&best, min_oos_trades, min_t_stat);
         let final_status = if gate["passed"].as_bool().unwrap_or(false) {
             "GATE_PASSED"
         } else {
@@ -847,12 +1105,37 @@ impl OptimizerOrchestrator {
         let holdout_end = sess["holdoutEndMs"].as_i64().unwrap_or(0);
         let tf = sess["timeframe"].as_str().unwrap_or("1h").to_string();
         let step_ms = timeframe_ms(&tf).unwrap_or(3_600_000);
-        let syms: Vec<String> = serde_json::from_value(sess["symbols"].clone()).unwrap_or_default();
+        let syms: Vec<String> = sess["config"]["effectiveSymbols"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| {
+                serde_json::from_value(sess["symbols"].clone()).unwrap_or_default()
+            });
         let enable_short = sess["config"]["enableShort"].as_bool().unwrap_or(true);
         let initial_usdt = sess["config"]["initialUsdt"].as_f64().unwrap_or(500.0);
         let pmap: BTreeMap<String, f64> =
             serde_json::from_value(best_trial["params"].clone()).unwrap_or_default();
         let s1_params = build_s1_params(&pmap);
+
+        let rest = self.rest.read().await.clone();
+        let holdout_warmup_ms = 210 * step_ms;
+        for s in &syms {
+            self.sync_symbol_market_data(
+                &rest,
+                s,
+                &tf,
+                step_ms,
+                dev_end - holdout_warmup_ms,
+                holdout_end,
+                None,
+            )
+            .await;
+        }
 
         let store = self.store.clone();
         let cfg_c = runtime_cfg.clone();
@@ -976,6 +1259,7 @@ impl OptimizerOrchestrator {
 
         let mut profile_opt = None;
         if passed {
+            let eff_slip = enforce_risk_invariants(runtime_cfg, None).slippage_rate;
             match self
                 .profiles
                 .issue_candidate_profile(
@@ -988,6 +1272,7 @@ impl OptimizerOrchestrator {
                     &best_trial["oosMetrics"],
                     &wfa.oos_metrics,
                     &wfa.stress,
+                    eff_slip,
                 )
                 .await
             {
@@ -1026,7 +1311,7 @@ impl OptimizerOrchestrator {
                 .await;
         }
 
-        let _ = &self.rest;
+        let _ = &self.env;
         Ok(json!({
             "sessionId": session_id,
             "passed": passed,
@@ -1041,4 +1326,13 @@ impl OptimizerOrchestrator {
 
 fn sid_or(s: &str) -> &str {
     s
+}
+
+fn trial_rank(t: &Value, min_oos_trades: usize, min_t_stat: f64) -> (bool, bool, f64) {
+    let promo_ok = evaluate_promotion_gate_with_t_stat(t, min_oos_trades, min_t_stat)["passed"]
+        .as_bool()
+        .unwrap_or(false);
+    let hard_ok = t["passedHardGate"].as_bool().unwrap_or(false);
+    let comp = t["compositeScore"].as_f64().unwrap_or(-999.0);
+    (promo_ok, hard_ok, comp)
 }

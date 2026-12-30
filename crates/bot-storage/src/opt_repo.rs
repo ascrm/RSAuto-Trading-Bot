@@ -89,6 +89,23 @@ impl SqliteRepository {
         Ok(())
     }
 
+    pub async fn update_opt_session_config(
+        &self,
+        session_id: &str,
+        config: &Value,
+    ) -> BotResult<()> {
+        sqlx::query(
+            "UPDATE opt_sessions SET config_json = ?, updated_at_ms = ? WHERE session_id = ?",
+        )
+        .bind(serde_json::to_string(config).unwrap_or_else(|_| "{}".to_string()))
+        .bind(now_ms())
+        .bind(session_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BotError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     fn row_to_opt_session(r: &sqlx::sqlite::SqliteRow) -> Value {
         let syms: String = r
             .try_get("symbols_json")

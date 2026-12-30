@@ -65,8 +65,6 @@ enum OptAction {
         trials: usize,
         #[arg(long, default_value_t = 80)]
         min_trades: usize,
-        #[arg(long)]
-        no_ai: bool,
     },
     Unseal {
         session_id: String,
@@ -143,7 +141,6 @@ async fn main() -> Result<()> {
                     rounds,
                     trials,
                     min_trades,
-                    no_ai,
                 } => {
                     let syms = if symbols.trim().is_empty() {
                         None
@@ -164,7 +161,6 @@ async fn main() -> Result<()> {
                         max_rounds: rounds,
                         trials_per_round: trials,
                         min_oos_trades: min_trades,
-                        use_ai: !no_ai,
                         enable_short: cfg.s1_enable_short,
                         initial_usdt: cfg.paper_initial_usdt.max(100.0),
                         ..CreateOptimizerSessionRequest::default()

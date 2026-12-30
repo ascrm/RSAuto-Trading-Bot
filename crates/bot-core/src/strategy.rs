@@ -35,7 +35,7 @@ impl Default for S1Params {
         Self {
             ema_period: 200,
             dc_entry_period: 20,
-            dc_exit_period: 10,
+            dc_exit_period: 0,
             atr_period: 14,
             adx_period: 14,
             adx_threshold: 20.0,
@@ -44,7 +44,7 @@ impl Default for S1Params {
             max_stretch_atr: 8.0,
             init_sl_atr_mult: 2.0,
             min_sl_pct: 1.5,
-            max_sl_pct: 5.0,
+            max_sl_pct: 8.0,
             breakeven_r: 1.5,
             trailing_atr_mult: 2.5,
             cooldown_hours: 4.0,
@@ -467,12 +467,18 @@ pub fn evaluate_s1_trailing_sl(
         }
     };
 
-    let (Some(dc10_hi), Some(dc10_lo), Some(atr14)) = (
-        ind.dc10_high.get(idx).copied().flatten(),
-        ind.dc10_low.get(idx).copied().flatten(),
-        ind.atr14.get(idx).copied().flatten(),
-    ) else {
+    let Some(atr14) = ind.atr14.get(idx).copied().flatten() else {
         return ExitDecision::hold();
+    };
+    let dc10_hi = if params.dc_exit_period > 0 {
+        ind.dc10_high.get(idx).copied().flatten()
+    } else {
+        None
+    };
+    let dc10_lo = if params.dc_exit_period > 0 {
+        ind.dc10_low.get(idx).copied().flatten()
+    } else {
+        None
     };
 
     let entry = pos.entry_price;
@@ -486,10 +492,11 @@ pub fn evaluate_s1_trailing_sl(
 
     if pos.side == "LONG" {
         let peak_high = pos.peak_price.max(bar.high);
-        let mut candidate = dc10_lo.max(peak_high - params.trailing_atr_mult * atr14);
+        let atr_trail = peak_high - params.trailing_atr_mult * atr14;
+        let mut candidate = dc10_lo.map_or(atr_trail, |d| d.max(atr_trail));
         let be_triggered =
             params.breakeven_r > 0.0 && (peak_high - entry) >= params.breakeven_r * init_r;
-        let be_sl = entry * 1.0015;
+        let be_sl = entry * 1.0030;
         if be_triggered {
             candidate = candidate.max(be_sl);
         }
@@ -517,10 +524,11 @@ pub fn evaluate_s1_trailing_sl(
         } else {
             bar.low
         };
-        let mut candidate = dc10_hi.min(trough_low + params.trailing_atr_mult * atr14);
+        let atr_trail = trough_low + params.trailing_atr_mult * atr14;
+        let mut candidate = dc10_hi.map_or(atr_trail, |d| d.min(atr_trail));
         let be_triggered =
             params.breakeven_r > 0.0 && (entry - trough_low) >= params.breakeven_r * init_r;
-        let be_sl = entry * 0.9985;
+        let be_sl = entry * 0.9970;
         if be_triggered {
             candidate = candidate.min(be_sl);
         }

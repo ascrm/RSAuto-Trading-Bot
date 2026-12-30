@@ -988,7 +988,6 @@ export async function streamAgentChatMessage(
         oosDays: 30,
         embargoDays: 0,
         minOosTrades: 80,
-        useAi: true,
         enableShort: true,
         initialUsdt: 500,
         searchSpaceOverride: {

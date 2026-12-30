@@ -38,7 +38,6 @@ function estimateWfaFolds(
   lookbackMonths: number,
   isDays: number,
   oosDays: number,
-  timeframe: string,
   embargoDays: number
 ): {
   devDays: number;
@@ -48,9 +47,7 @@ function estimateWfaFolds(
   const totalDays = lookbackMonths * 30;
   const holdoutDays = Math.round(totalDays * 0.2);
   const devDays = totalDays - holdoutDays;
-  const tfHours = timeframe === "4h" ? 4 : 1;
-  const warmupDays = (210 * tfHours) / 24;
-  const usableDays = Math.max(0, devDays - warmupDays);
+  const usableDays = devDays;
   const effEmbargo = Math.max(0, Math.min(14, Math.floor(embargoDays)));
 
   let effIs = isDays;
@@ -110,7 +107,6 @@ export function CreateOptimizerModal({
   const [oosDays, setOosDays] = useState("30");
   const [embargoDays, setEmbargoDays] = useState("0");
   const [minOosTrades, setMinOosTrades] = useState("80");
-  const [useAi, setUseAi] = useState(true);
   const [enableShort, setEnableShort] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [rangeInputs, setRangeInputs] = useState<
@@ -135,8 +131,9 @@ export function CreateOptimizerModal({
     setIsDays(String(draft?.isDays ?? 90));
     setOosDays(String(draft?.oosDays ?? 30));
     setEmbargoDays(String(draft?.embargoDays ?? 0));
-    setMinOosTrades(String(draft?.minOosTrades ?? 80));
-    setUseAi(draft?.useAi ?? true);
+    setMinOosTrades(
+      String(draft?.minOosTrades ?? (draft?.timeframe === "4h" ? 40 : 80))
+    );
     setEnableShort(draft?.enableShort ?? true);
 
     const nextRanges: Record<string, { min: string; max: string }> = {};
@@ -228,10 +225,9 @@ export function CreateOptimizerModal({
         previewLookback,
         previewIsDays,
         previewOosDays,
-        timeframe,
         previewEmbargoDays
       ),
-    [previewLookback, previewIsDays, previewOosDays, timeframe, previewEmbargoDays]
+    [previewLookback, previewIsDays, previewOosDays, previewEmbargoDays]
   );
 
   const rangeValidation = useMemo(() => {
@@ -325,7 +321,6 @@ export function CreateOptimizerModal({
         oosDays: v.oosDays,
         embargoDays: v.embargoDays,
         minOosTrades: v.minOosTrades,
-        useAi,
         enableShort,
         initialUsdt: v.initialUsdt,
         searchSpaceOverride: overrideCount > 0 ? rangeValidation.override : undefined,
@@ -395,7 +390,14 @@ export function CreateOptimizerModal({
                   size="sm"
                   aria-label="选择优化 K 线周期"
                   value={timeframe}
-                  onValueChange={setTimeframe}
+                  onValueChange={(nextTf) => {
+                    setTimeframe(nextTf);
+                    setMinOosTrades((prev) => {
+                      if (nextTf === "4h" && prev === "80") return "40";
+                      if (nextTf === "1h" && prev === "40") return "80";
+                      return prev;
+                    });
+                  }}
                   options={supportedTimeframes.map((tf) => ({
                     value: tf,
                     label: tf,
@@ -404,8 +406,8 @@ export function CreateOptimizerModal({
               </div>
               <span className="text-[10.5px] text-muted">
                 {timeframe === "4h"
-                  ? "预热 35 天 · 信号约降为 1h 的 1/4，建议回溯 ≥18 个月"
-                  : "预热约 9 天 · 标准高频趋势扫描"}
+                  ? "预热 35 天（向前拉取）· 建议最小 OOS 笔数 40、回溯 ≥18 个月"
+                  : "预热约 9 天（向前拉取）· 建议最小 OOS 笔数 80"}
               </span>
             </div>
 
@@ -448,27 +450,15 @@ export function CreateOptimizerModal({
               </div>
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-line/80 bg-elevated/35 px-3 py-2.5 transition-colors hover:border-line-strong">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-ink">AI 轮次证据诊断</div>
-                  <div className="mt-0.5 text-[10.5px] text-muted">
-                    防幻觉校验器守护，自动收缩搜索区间
-                  </div>
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-line/80 bg-elevated/35 px-3 py-2.5 transition-colors hover:border-line-strong">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-ink">允许做空信号</div>
+                <div className="mt-0.5 text-[10.5px] text-muted">
+                  同步评估多空双边，受资金费率拦截约束
                 </div>
-                <Switch checked={useAi} onCheckedChange={setUseAi} />
-              </label>
-
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-line/80 bg-elevated/35 px-3 py-2.5 transition-colors hover:border-line-strong">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-ink">允许做空信号</div>
-                  <div className="mt-0.5 text-[10.5px] text-muted">
-                    同步评估多空双边，受资金费率拦截约束
-                  </div>
-                </div>
-                <Switch checked={enableShort} onCheckedChange={setEnableShort} />
-              </label>
-            </div>
+              </div>
+              <Switch checked={enableShort} onCheckedChange={setEnableShort} />
+            </label>
           </div>
 
           {/* 3. 实时 WFA 与算力预估条 */}

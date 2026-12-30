@@ -136,7 +136,6 @@ pub async fn get_optimizer_session_detail(
     } else {
         Vec::new()
     };
-    let ai_decisions = state.repo.list_opt_ai_decisions(&session_id).await?;
     let fp = sess["datasetFingerprint"].as_str().unwrap_or("");
     let holdout_audit = state.repo.get_holdout_audit(fp).await?;
     let (active_s1, _) = state.engine.active_s1_params().await;
@@ -151,7 +150,6 @@ pub async fn get_optimizer_session_detail(
         obj.insert("wfaFolds".to_string(), json!(wfa_folds));
         obj.insert("worstTrades".to_string(), json!(worst_trades));
         obj.insert("bestTrades".to_string(), json!(best_trades));
-        obj.insert("aiDecisions".to_string(), json!(ai_decisions));
         obj.insert("holdoutAudit".to_string(), json!(holdout_audit));
         obj.insert("activeS1Params".to_string(), json!(active_s1));
         obj.insert(

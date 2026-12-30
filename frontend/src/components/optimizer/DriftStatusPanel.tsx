@@ -54,30 +54,28 @@ const PROFILE_STATUS_META: Record<
 
 export const RISK_LABEL_MAP: Record<string, string> = {
   leverage: "杠杆上限",
-  marginMode: "保证金模式",
-  riskPerTradePct: "单笔风险上限",
+  marginType: "保证金模式",
+  maxRiskPerTradePct: "单笔风险上限",
   maxNotionalEquityRatio: "最大名义敞口比",
   maxConcurrentPositions: "最大并发持仓数",
   dailyMaxLossPct: "单日最大亏损",
   maxDrawdownPct: "账户最大回撤红线",
-  feeRate: "生效手续费率",
   minFeeRate: "手续费下界",
-  slippageRate: "生效滑点率",
   minSlippageRate: "滑点下界",
   shortFundingBlockRate: "做空资金费拦截线",
   executionModel: "撮合时序模型",
+  warmupBars: "预热 K 线数",
 };
 
 export function formatRiskValue(key: string, val: string | number): string {
   if (key === "leverage") return `${val}x`;
-  if (key === "marginMode") return val === "ISOLATED" ? "逐仓" : String(val);
+  if (key === "marginType") return val === "ISOLATED" ? "逐仓" : String(val);
   if (key === "executionModel") return val === "NEXT_BAR_OPEN" ? "次根开盘成交" : String(val);
+  if (key === "warmupBars") return `${val} 根`;
   if (typeof val === "number") {
     if (key.endsWith("Pct")) return `${val}%`;
     if (
-      key === "feeRate" ||
       key === "minFeeRate" ||
-      key === "slippageRate" ||
       key === "minSlippageRate" ||
       key === "shortFundingBlockRate"
     ) {
@@ -93,8 +91,8 @@ const RISK_GROUPS: Array<{ title: string; keys: string[] }> = [
     title: "仓位与杠杆约束",
     keys: [
       "leverage",
-      "marginMode",
-      "riskPerTradePct",
+      "marginType",
+      "maxRiskPerTradePct",
       "maxNotionalEquityRatio",
       "maxConcurrentPositions",
     ],
@@ -107,11 +105,10 @@ const RISK_GROUPS: Array<{ title: string; keys: string[] }> = [
     title: "撮合与保守成本模型",
     keys: [
       "executionModel",
-      "feeRate",
       "minFeeRate",
-      "slippageRate",
       "minSlippageRate",
       "shortFundingBlockRate",
+      "warmupBars",
     ],
   },
 ];
@@ -444,7 +441,7 @@ export function HoldoutVaultSection({
             </div>
           ) : (
             <p className="text-xs leading-relaxed text-muted">
-              在多轮 WFA 搜索与 AI 诊断期间，底层代码已硬截断任何对{" "}
+              在多轮 WFA 搜索期间，底层代码已硬截断任何对{" "}
               {formatFullTime(audit.devEndMs)} 之后数据的读取。仅在准入门禁全部通过后，允许人工一次性解封验证。
             </p>
           )}
@@ -521,9 +518,9 @@ export function DriftMonitorSection({
   };
 
   const m = drift?.metrics;
-  const rolling15Pf = m?.rolling15Pf;
-  const rollingPf = m?.rolling20Pf;
-  const basePf = m?.baselinePf;
+  const rolling15Pf = m?.pf15;
+  const rollingPf = m?.pf20;
+  const basePf = drift?.baseline?.profitFactor;
   const pfTone: HealthTone =
     rollingPf === null || rollingPf === undefined
       ? rolling15Pf !== null && rolling15Pf !== undefined && rolling15Pf < 0.85
@@ -537,13 +534,13 @@ export function DriftMonitorSection({
           : "up";
 
   const slippage = m?.avgSlippageRate ?? 0;
-  const baseSlippage = m?.baselineSlippageRate ?? 0.001;
+  const baseSlippage = drift?.baseline?.assumedSlippageRate ?? 0.001;
   const slipRatio = baseSlippage > 0 ? slippage / baseSlippage : 0;
   const slipTone: HealthTone = slipRatio > 1.8 ? "warn" : "up";
   const slipBarPct = Math.min(100, Math.max(0, (slipRatio / 2.0) * 100));
 
-  const consec = m?.consecutiveLosses ?? 0;
-  const baseMcl = m?.baselineMaxConsecLosses;
+  const consec = m?.consecLosses ?? 0;
+  const baseMcl = drift?.baseline?.maxConsecutiveLosses;
   const l1Mcl = baseMcl && baseMcl > 0 ? Math.ceil(1.1 * baseMcl) : null;
   const l2Mcl = baseMcl && baseMcl > 0 ? Math.ceil(1.4 * baseMcl) : null;
   const mclRatio = l2Mcl ? consec / l2Mcl : 0;
@@ -557,7 +554,7 @@ export function DriftMonitorSection({
       : "neutral";
   const mclBarPct = l2Mcl ? Math.min(100, Math.max(0, mclRatio * 100)) : 0;
 
-  const phScore = m?.pageHinkleyScore ?? 0;
+  const phScore = m?.pageHinkley ?? 0;
   const phTone: HealthTone = phScore >= 4.5 ? "down" : phScore >= 3.5 ? "warn" : "up";
   const phBarPct = Math.min(100, Math.max(0, (phScore / 4.5) * 100));
 
@@ -703,35 +700,27 @@ export function DriftMonitorSection({
           <div className="divide-y divide-line-subtle text-xs">
             <div className="flex items-center justify-between gap-2 py-1 first:pt-0">
               <span className="text-muted">有效统计样本笔数</span>
-              <span className="num text-ink">{m?.sampleTrades ?? "--"} 笔</span>
-            </div>
-            <div className="flex items-center justify-between gap-2 py-1">
-              <span className="text-muted">近 20 笔胜率</span>
-              <span className="num text-ink">
-                {m?.rolling20WinRatePct !== undefined
-                  ? `${m.rolling20WinRatePct.toFixed(2)}%`
-                  : "--"}
-              </span>
+              <span className="num text-ink">{m?.tradeCount ?? "--"} 笔</span>
             </div>
             <div className="flex items-center justify-between gap-2 py-1">
               <span className="text-muted">近 20 笔均值 R</span>
               <span className="num text-ink">
-                {m?.rolling20AvgR !== undefined ? `${m.rolling20AvgR.toFixed(4)}R` : "--"}
+                {m?.avgR !== undefined ? `${m.avgR.toFixed(4)}R` : "--"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 py-1">
               <span className="text-muted">策略累计回撤</span>
               <span className="num text-ink">
-                {m?.strategyDrawdownPct !== undefined
-                  ? `${m.strategyDrawdownPct.toFixed(2)}%`
+                {m?.stratDdPct !== undefined
+                  ? `${m.stratDdPct.toFixed(2)}%`
                   : "--"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 py-1">
-              <span className="text-muted">近 30 笔负期望检验 p 值</span>
+              <span className="text-muted">期望 t 检验</span>
               <span className="num text-ink">
-                {m?.negativeExpPValue !== null && m?.negativeExpPValue !== undefined
-                  ? m.negativeExpPValue.toFixed(4)
+                {m?.tStat !== null && m?.tStat !== undefined
+                  ? m.tStat.toFixed(3)
                   : "--"}
               </span>
             </div>
@@ -1354,52 +1343,41 @@ export function ActiveParamsAndSpecsSection({
             <div className="flex flex-wrap justify-between gap-2 py-1.5 first:pt-0">
               <span className="text-muted">支持策略 / 周期</span>
               <span className="num text-ink">
-                {(caps.supportedStrategies ?? []).join(", ") || "--"} ·{" "}
-                {(caps.supportedTimeframes ?? []).join(" / ") || "--"}
+                {(caps.strategies ?? []).join(", ") || "--"} ·{" "}
+                {(caps.timeframes ?? []).join(" / ") || "--"}
               </span>
             </div>
             <div className="flex flex-wrap justify-between gap-2 py-1.5">
-              <span className="text-muted">S2 开关是否影响优化器</span>
-              <span className="text-ink">
-                {caps.s2SwitchesAffectOptimizer ? "是" : "否（仅作用于实盘/模拟盘扫描）"}
+              <span className="text-muted">采样器</span>
+              <span className="num font-mono text-ink">{caps.sampler || "--"}</span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 py-1.5">
+              <span className="text-muted">双口径熔断模式</span>
+              <span className="num font-mono text-ink">
+                {(caps.dualHaltModes ?? []).join(" / ") || "--"}
               </span>
             </div>
             <div className="flex flex-wrap justify-between gap-2 py-1.5">
-              <span className="text-muted">关闭做空语义</span>
-              <span className="text-ink">
-                {caps.enableShortFalseMeansLongOnly
-                  ? "enableShort=false 即严格纯做多（Long-Only）"
+              <span className="text-muted">t 检验门槛 / 高原邻域点</span>
+              <span className="num text-ink">
+                t ≥ {caps.minOosTStat?.toFixed(2) ?? "--"} · {caps.plateauNeighbors ?? "--"} 点
+              </span>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 py-1.5">
+              <span className="text-muted">Holdout 比例 / 最大重叠率</span>
+              <span className="num text-ink">
+                {caps.holdoutRatio !== undefined ? `${(caps.holdoutRatio * 100).toFixed(0)}%` : "--"} ·{" "}
+                {caps.maxHoldoutOverlap !== undefined
+                  ? `≤ ${(caps.maxHoldoutOverlap * 100).toFixed(0)}%`
                   : "--"}
               </span>
             </div>
-            <div className="flex flex-wrap justify-between gap-2 py-1.5">
-              <span className="text-muted">WFA 隔离期 / 预热 / t 检验门槛</span>
+            <div className="flex flex-wrap justify-between gap-2 py-1.5 last:pb-0">
+              <span className="text-muted">门禁项数（硬门禁 / 总准入）</span>
               <span className="num text-ink">
-                默认 {caps.defaultEmbargoDays ?? 0}d（范围{" "}
-                {(caps.embargoDaysRange ?? [0, 14]).join("~")}d）· 预热 {caps.warmupBars ?? "--"} 根 · t ≥{" "}
-                {caps.minOosTStat?.toFixed(2) ?? "--"}
+                {caps.hardGateCount ?? "--"} / {caps.promotionGateCount ?? "--"}
               </span>
             </div>
-            {caps.capitalAllocationModel ? (
-              <div className="space-y-0.5 py-1.5">
-                <div className="text-muted">资金分配模型</div>
-                <div className="leading-relaxed text-ink">{caps.capitalAllocationModel}</div>
-              </div>
-            ) : null}
-            {caps.samplingDeterminism ? (
-              <div className="space-y-0.5 py-1.5">
-                <div className="text-muted">采样与复现性</div>
-                <div className="leading-relaxed text-ink">{caps.samplingDeterminism}</div>
-              </div>
-            ) : null}
-            {caps.plateauFormula ? (
-              <div className="space-y-0.5 py-1.5 last:pb-0">
-                <div className="text-muted">高原综合分公式</div>
-                <div className="num break-all rounded bg-canvas px-2 py-1 font-mono text-[11px] text-accent-soft">
-                  {caps.plateauFormula}
-                </div>
-              </div>
-            ) : null}
           </div>
         </section>
       ) : null}

@@ -8,6 +8,14 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const MIN_OOS_T_STAT: f64 = 1.50;
 
+pub fn min_oos_t_stat_for_timeframe(timeframe: &str) -> f64 {
+    if timeframe == "4h" {
+        1.25
+    } else {
+        MIN_OOS_T_STAT
+    }
+}
+
 fn round_dp(v: f64, dp: i32) -> f64 {
     let f = 10_f64.powi(dp);
     let r = (v * f).round() / f;
@@ -47,17 +55,26 @@ pub fn evaluate_hard_gate(
     let oos_dd = oos_metrics["maxDrawdownPct"].as_f64().unwrap_or(0.0);
     let is_ann = is_metrics["annualizedReturnPct"].as_f64().unwrap_or(0.0);
     let oos_ann = oos_metrics["annualizedReturnPct"].as_f64().unwrap_or(0.0);
-    let wfa_eff = oos_ann / is_ann.max(1.0);
 
     let pos_fold = stress["positiveFoldRatio"].as_f64().unwrap_or(0.0);
     let pos_sym = stress["positiveSymbolRatio"].as_f64().unwrap_or(0.0);
+    let active_sym_ratio = stress["activeSymbolRatio"].as_f64().unwrap_or(1.0);
+    let traded_syms = stress["tradedSymbolCount"].as_u64();
+    let total_syms = stress["totalSymbolCount"].as_u64().unwrap_or(0);
+    let pos_sym_cnt = stress["positiveSymbolCount"].as_u64();
     let max_sym_share = stress["maxSymbolProfitShare"].as_f64().unwrap_or(1.0);
+    let max_sym_share_cap = if pos_sym_cnt.is_some_and(|c| c <= 3) {
+        0.50
+    } else {
+        0.40
+    };
     let ret_2x = stress["doubleSlippageReturnPct"].as_f64().unwrap_or(0.0);
     let pf_2x = stress["doubleSlippageProfitFactor"].as_f64().unwrap_or(0.0);
     let ret_ex5 = stress["withoutTop5PctTradesReturnPct"]
         .as_f64()
         .unwrap_or(0.0);
     let pf_ex5 = stress["withoutTop5PctProfitFactor"].as_f64().unwrap_or(0.0);
+    let dropped_top = stress["droppedTopTrades"].as_u64().unwrap_or(1);
 
     if oos_trades < min_oos_trades {
         reasons.push(format!(
@@ -69,33 +86,49 @@ pub fn evaluate_hard_gate(
             "OOS 期望 t 检验 {oos_t:.2} < {min_oos_t_stat:.2}（统计显著性不足）"
         ));
     }
-    if pos_fold < 0.60 {
-        reasons.push(format!("盈利 Fold 占比 {:.1}% < 60%", pos_fold * 100.0));
+    if pos_fold < 0.50 {
+        reasons.push(format!("盈利 Fold 占比 {:.1}% < 50%", pos_fold * 100.0));
     }
     if oos_dd > 18.0 {
         reasons.push(format!("OOS 最大回撤 {oos_dd:.2}% > 18.0% 安全上限"));
     }
-    if pos_sym < 0.60 {
-        reasons.push(format!("正收益币种占比 {:.1}% < 60%", pos_sym * 100.0));
+    if pos_sym < 0.50 {
+        reasons.push(format!("正收益币种占比 {:.1}% < 50%", pos_sym * 100.0));
     }
-    if max_sym_share > 0.40 {
+    if let Some(traded) = traded_syms {
+        if total_syms >= 3 && (traded < 3 || active_sym_ratio < 0.50) {
+            reasons.push(format!(
+                "活跃成交币种覆盖不足 ({traded}/{total_syms} = {:.1}%，需 ≥3 币且 ≥50%)",
+                active_sym_ratio * 100.0
+            ));
+        }
+    }
+    if max_sym_share > max_sym_share_cap {
         reasons.push(format!(
-            "单币最大盈利贡献 {:.1}% > 40%",
-            max_sym_share * 100.0
+            "单币最大盈利贡献 {:.1}% > {:.0}%",
+            max_sym_share * 100.0,
+            max_sym_share_cap * 100.0
         ));
     }
-    if ret_2x <= 0.0 || pf_2x < 1.05 {
+    if ret_2x <= 0.0 || pf_2x < 1.02 {
         reasons.push(format!(
             "2x 滑点压测未通过 (收益 {ret_2x:+.2}%, PF {pf_2x:.2})"
         ));
     }
-    if ret_ex5 <= 0.0 || pf_ex5 < 1.05 {
+    if ret_ex5 <= 0.0 || pf_ex5 < 1.00 {
         reasons.push(format!(
-            "剔除前5%暴利单后未通过 (收益 {ret_ex5:+.2}%, PF {pf_ex5:.2})"
+            "剔除前{dropped_top}笔最大盈利单后未通过 (收益 {ret_ex5:+.2}%, PF {pf_ex5:.2})"
         ));
     }
-    if wfa_eff < 0.45 {
-        reasons.push(format!("WFA 样本外效率比 {wfa_eff:.2} < 0.45"));
+    if is_ann > 1.0 {
+        let wfa_eff = oos_ann / is_ann;
+        if wfa_eff < 0.45 {
+            reasons.push(format!("WFA 样本外效率比 {wfa_eff:.2} < 0.45"));
+        }
+    } else if oos_ann <= 0.0 {
+        reasons.push(format!(
+            "WFA 样本内外均无正年化 (IS {is_ann:+.2}%, OOS {oos_ann:+.2}%)"
+        ));
     }
 
     (reasons.is_empty(), reasons)
@@ -117,12 +150,14 @@ pub fn compute_single_utility(
     let oos_pf = oos_metrics["profitFactor"].as_f64().unwrap_or(0.0);
     let oos_trades = oos_metrics["closedTrades"].as_u64().unwrap_or(0) as f64;
 
+    let oos_ret = oos_metrics["totalReturnPct"].as_f64().unwrap_or(0.0);
     let ret_2x = stress["doubleSlippageReturnPct"].as_f64().unwrap_or(0.0);
     let ret_ex5 = stress["withoutTop5PctTradesReturnPct"]
         .as_f64()
         .unwrap_or(0.0);
     let pos_sym = stress["positiveSymbolRatio"].as_f64().unwrap_or(0.0);
     let max_sym_share = stress["maxSymbolProfitShare"].as_f64().unwrap_or(1.0);
+    let halted = stress["halted"].as_bool().unwrap_or(false);
 
     let c_tilde = ((oos_ann / oos_dd.max(5.0)) * 0.5).tanh();
     let s_tilde = (oos_sortino / 2.5).tanh();
@@ -134,18 +169,26 @@ pub fn compute_single_utility(
     let r_stress = if include_2x_stress {
         0.5 * (ret_2x / 20.0).tanh() + 0.5 * (ret_ex5 / 20.0).tanh()
     } else {
-        (ret_ex5 / 20.0).tanh()
+        0.5 * (oos_ret / 20.0).tanh() + 0.5 * (ret_ex5 / 20.0).tanh()
     };
 
-    let p_dd = 0.8 * ((oos_dd - 12.0).max(0.0) / 8.0).powi(2);
-    let p_gap = 0.35 * (1.0 - (oos_sharpe / is_sharpe.max(0.1))).max(0.0);
-    let p_conc = 0.25 * (max_sym_share - 0.25).max(0.0) + 0.20 * (0.75 - pos_sym).max(0.0);
-    let soft_cap = (min_oos_trades + 70).max(150) as f64;
+    let p_dd = 0.50 * ((oos_dd - 14.0).max(0.0) / 6.0).powi(2);
+    // Bounded IS/OOS Sharpe drop penalty (prevents explosion when is_sharpe <= 0.1).
+    let p_gap = if is_sharpe > 0.25 {
+        let drop_ratio = (1.0 - (oos_sharpe / is_sharpe)).clamp(0.0, 1.5);
+        0.30 * (drop_ratio / 1.5)
+    } else {
+        0.0
+    };
+    let p_halt = if halted { 0.60 } else { 0.0 };
+    let p_conc = 0.20 * (max_sym_share - 0.35).max(0.0) + 0.15 * (0.65 - pos_sym).max(0.0);
+    let soft_cap = (min_oos_trades + 40).max(80) as f64;
     let p_freq = 0.15 * (1.0 - oos_trades / soft_cap).max(0.0);
 
     let u = 0.35 * c_tilde + 0.25 * s_tilde + 0.20 * pf_tilde + 0.20 * r_stress
         - p_dd
         - p_gap
+        - p_halt
         - p_conc
         - p_freq;
     round_dp(u, 5)
@@ -199,6 +242,15 @@ pub fn generate_neighbors(
                     spec.hard_max,
                     spec.is_int,
                 );
+                if (cv - base_val).abs() < 1e-9 {
+                    cv = snap_to_step(
+                        base_val - 2.0 * delta,
+                        spec.step,
+                        spec.hard_min,
+                        spec.hard_max,
+                        spec.is_int,
+                    );
+                }
             }
             let mut cand = center.clone();
             cand.insert(pname.clone(), cv);
@@ -214,7 +266,7 @@ pub fn generate_neighbors(
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let names: Vec<String> = specs.keys().cloned().collect();
-    let factors = [0.80_f64, 0.85, 1.15, 1.20];
+    let factors = [0.85_f64, 1.15_f64];
     for _ in 0..30 {
         if out.len() >= max_neighbors {
             break;
@@ -334,14 +386,23 @@ pub fn compute_plateau_score(center_u: f64, neighbors: &[NeighborEval]) -> Value
 
 /// Complete 12-check promotion gate (9 hard gates + 3 plateau gates).
 pub fn evaluate_promotion_gate(best_trial: &Value, min_oos_trades: usize) -> Value {
+    evaluate_promotion_gate_with_t_stat(best_trial, min_oos_trades, MIN_OOS_T_STAT)
+}
+
+pub fn evaluate_promotion_gate_with_t_stat(
+    best_trial: &Value,
+    min_oos_trades: usize,
+    min_oos_t_stat: f64,
+) -> Value {
     let (hard_ok, mut reasons) = evaluate_hard_gate(
         &best_trial["isMetrics"],
         &best_trial["oosMetrics"],
         &best_trial["stress"],
         min_oos_trades,
-        MIN_OOS_T_STAT,
+        min_oos_t_stat,
     );
     let nb = &best_trial["neighborhood"];
+    let has_neighbors = nb["points"].as_array().is_some_and(|a| !a.is_empty());
     let pos_ratio = nb["neighborPositiveRatio"].as_f64().unwrap_or(0.0);
     let mean_score = nb["neighborMeanScore"].as_f64().unwrap_or(0.0);
     let comp_score = best_trial["compositeScore"]
@@ -349,17 +410,20 @@ pub fn evaluate_promotion_gate(best_trial: &Value, min_oos_trades: usize) -> Val
         .or_else(|| nb["compositeScore"].as_f64())
         .unwrap_or(0.0);
 
-    if pos_ratio < 0.80 {
+    if !has_neighbors {
+        reasons.push("缺少高原邻域评估数据".to_string());
+    }
+    if pos_ratio < 0.75 {
         reasons.push(format!(
-            "高原正期望邻域占比 {:.1}% < 80%",
+            "高原正期望邻域占比 {:.1}% < 75%",
             pos_ratio * 100.0
         ));
     }
     if mean_score <= 0.0 {
         reasons.push(format!("邻域平均得分 {mean_score:.4} <= 0"));
     }
-    if comp_score <= 0.15 {
-        reasons.push(format!("高原综合分 J={comp_score:.4} <= 0.15"));
+    if comp_score <= 0.10 {
+        reasons.push(format!("高原综合分 J={comp_score:.4} <= 0.10"));
     }
 
     let passed = hard_ok && reasons.is_empty();

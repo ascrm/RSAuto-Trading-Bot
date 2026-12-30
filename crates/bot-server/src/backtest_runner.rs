@@ -6,9 +6,13 @@ use bot_core::{
     S2Params,
 };
 use bot_domain::config::{normalize_market, timeframe_ms, to_binance_symbol};
-use bot_domain::dto::{BacktestRunRequest, BacktestStrategyMeta, StrategyTermDto};
+use bot_domain::dto::{
+    BacktestRunRequest, BacktestStrategyMeta, KLineBar, MultiSymbolBacktestRequest, StrategyTermDto,
+};
 use bot_storage::now_ms;
+use rayon::prelude::*;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -414,4 +418,395 @@ pub async fn run_backtest_request(state: AppState, req: BacktestRunRequest) -> A
     };
 
     exec_fn.await
+}
+
+pub async fn run_multi_symbol_backtest(
+    state: AppState,
+    req: MultiSymbolBacktestRequest,
+) -> ApiResult<Value> {
+    let is_s2 = req.strategy.starts_with("s2");
+    let market = if is_s2 {
+        "futures".to_string()
+    } else {
+        normalize_market(&req.market).to_string()
+    };
+    let step_ms = timeframe_ms(&req.timeframe).ok_or_else(|| {
+        AppError::bad_request(
+            "INVALID_BACKTEST_PARAMS",
+            format!("不支持的周期: {}", req.timeframe),
+        )
+    })?;
+    if req.initial_usdt < 10.0 {
+        return Err(AppError::bad_request(
+            "INVALID_BACKTEST_PARAMS",
+            "初始资金不能低于 10 USDT",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+    let mut symbols = Vec::new();
+    for raw in &req.symbols {
+        let sym = to_binance_symbol(raw);
+        if sym.len() >= 5 && sym.ends_with("USDT") && seen.insert(sym.clone()) {
+            symbols.push(sym);
+            if symbols.len() >= 20 {
+                break;
+            }
+        }
+    }
+    if symbols.is_empty() {
+        return Err(AppError::bad_request(
+            "INVALID_BACKTEST_PARAMS",
+            "请至少选择 1 个有效 USDT 交易对",
+        ));
+    }
+
+    let mut cfg = state.engine.current_config().await;
+    if let Some(v) = req.fee_rate {
+        cfg.fee_rate = v.clamp(0.0, 0.02);
+    }
+    if let Some(v) = req.slippage_rate {
+        cfg.slippage_rate = v.clamp(0.0, 0.02);
+    }
+    if let Some(v) = req.leverage {
+        cfg.leverage = v.clamp(1, 10);
+    }
+    if let Some(v) = req.risk_per_trade_pct {
+        cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+    }
+    if let Some(v) = req.max_notional_equity_ratio {
+        cfg.max_notional_equity_ratio = v.clamp(0.1, 3.0);
+    }
+    if let Some(v) = req.daily_max_loss_pct {
+        cfg.daily_max_loss_pct = v.clamp(1.0, 30.0);
+    }
+    if let Some(v) = req.max_drawdown_pct {
+        cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+    }
+
+    let _permit = state
+        .backtest_sem
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("回测信号量关闭"))?;
+
+    let now = now_ms();
+    let end_ms = req.end_ts.unwrap_or(now);
+    let eval_span = (req.days as i64).max(2) * 86_400_000;
+    let eval_start = req.start_ts.unwrap_or(end_ms - eval_span);
+    let warmup_ms = if is_s2 {
+        ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
+    } else {
+        220 * step_ms
+    };
+    let load_start = eval_start - warmup_ms;
+    let expected_bars = ((end_ms - load_start) / step_ms).max(1) as usize;
+    let rest = state.rest.read().await.clone();
+    let proxy = state.env.read().await.effective_proxy();
+
+    struct SymDataset {
+        symbol: String,
+        candles: Vec<KLineBar>,
+        oi: Vec<OiPoint>,
+        ratio: Vec<RatioPoint>,
+        funding: Vec<FundingPoint>,
+    }
+
+    let mut datasets = Vec::with_capacity(symbols.len());
+    let mut failed_items = Vec::new();
+    for sym in symbols {
+        let store_k = state.market_store.clone();
+        let sym_k = sym.clone();
+        let tf_k = req.timeframe.clone();
+        let mkt_k = market.clone();
+        let mut candles = tokio::task::spawn_blocking(move || {
+            store_k.load_klines(&sym_k, &tf_k, load_start, end_ms, &mkt_k)
+        })
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .unwrap_or_default();
+
+        if candles.len() < (expected_bars * 6 / 10).min(1500).max(220) {
+            let mut cursor = load_start;
+            let mut fetched = Vec::new();
+            for _ in 0..4 {
+                if cursor >= end_ms {
+                    break;
+                }
+                let Ok(bars) = rest
+                    .fetch_klines(
+                        &sym,
+                        &req.timeframe,
+                        1500,
+                        &market,
+                        Some(cursor),
+                        Some(end_ms),
+                    )
+                    .await
+                else {
+                    break;
+                };
+                if bars.is_empty() {
+                    break;
+                }
+                let count = bars.len();
+                let last_ts = bars.iter().map(|b| b.ts).max().unwrap_or(cursor);
+                fetched.extend(bars);
+                let next = last_ts.saturating_add(step_ms);
+                if count < 1500 || next <= cursor {
+                    break;
+                }
+                cursor = next;
+            }
+            if !fetched.is_empty() {
+                let store_w = state.market_store.clone();
+                let sym_w = sym.clone();
+                let tf_w = req.timeframe.clone();
+                let mkt_w = market.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    store_w.write_klines(&sym_w, &tf_w, &mkt_w, &fetched)
+                })
+                .await;
+                let store_r = state.market_store.clone();
+                let sym_r = sym.clone();
+                let tf_r = req.timeframe.clone();
+                let mkt_r = market.clone();
+                candles = tokio::task::spawn_blocking(move || {
+                    store_r.load_klines(&sym_r, &tf_r, load_start, end_ms, &mkt_r)
+                })
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+                .unwrap_or_default();
+            }
+        }
+        if candles.len() < 80 {
+            failed_items.push(json!({
+                "symbol": sym,
+                "ok": false,
+                "error": format!("可用 K 线不足（{} 根）", candles.len()),
+            }));
+            continue;
+        }
+
+        let store_d = state.market_store.clone();
+        let sym_d = sym.clone();
+        let (mut oi_raw, mut ratio_raw, fund_raw) = tokio::task::spawn_blocking(move || {
+            store_d.load_derivatives(&sym_d, load_start, end_ms)
+        })
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .unwrap_or_default();
+
+        if is_s2 && (oi_raw.len() < 20 || ratio_raw.len() < 20) {
+            let sync_days = (req.days as i64).clamp(7, 90);
+            let _ = state
+                .market_store
+                .sync_binance_vision_metrics(&sym, load_start, end_ms, proxy.as_deref(), sync_days)
+                .await;
+            let store_d2 = state.market_store.clone();
+            let sym_d2 = sym.clone();
+            if let Ok(Ok((oi2, rat2, _))) = tokio::task::spawn_blocking(move || {
+                store_d2.load_derivatives(&sym_d2, load_start, end_ms)
+            })
+            .await
+            {
+                oi_raw = oi2;
+                ratio_raw = rat2;
+            }
+        }
+
+        datasets.push(SymDataset {
+            symbol: sym,
+            candles,
+            oi: oi_raw
+                .into_iter()
+                .map(|r| OiPoint {
+                    ts: r.ts,
+                    value: r.value,
+                })
+                .collect(),
+            ratio: ratio_raw
+                .into_iter()
+                .map(|r| RatioPoint {
+                    ts: r.ts,
+                    ratio: r.ratio,
+                })
+                .collect(),
+            funding: fund_raw
+                .into_iter()
+                .map(|r| FundingPoint {
+                    ts: r.ts,
+                    rate: r.rate,
+                })
+                .collect(),
+        });
+    }
+
+    let s1p = req
+        .s1_params
+        .as_ref()
+        .map(S1Params::from_dto)
+        .unwrap_or_default();
+    let s2p = req
+        .s2_params
+        .as_ref()
+        .map(S2Params::from_dto)
+        .unwrap_or_default();
+    let tf_sim = req.timeframe.clone();
+    let mkt_sim = market.clone();
+    let init_usdt = req.initial_usdt;
+    let en_dd = req.enable_drawdown_guard;
+    let short_block = req.short_funding_block_pct / 100.0;
+    let en_short = req.enable_short;
+    let sub_s2 = if req.enable_2a && req.enable_2b {
+        "s2_both".to_string()
+    } else if req.enable_2a {
+        "s2a_squeeze_long".to_string()
+    } else {
+        "s2b_exhaustion_short".to_string()
+    };
+    let eval_start_opt = Some(eval_start);
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.rayon_pool.spawn(move || {
+        let out: Vec<Value> = datasets
+            .par_iter()
+            .map(|ds| {
+                let res = catch_unwind(AssertUnwindSafe(
+                    || -> Result<bot_core::BacktestOutput, String> {
+                        if is_s2 {
+                            simulate_s2_backtest(
+                                &ds.candles,
+                                &ds.oi,
+                                &ds.ratio,
+                                &ds.funding,
+                                &ds.symbol,
+                                &sub_s2,
+                                init_usdt,
+                                &cfg,
+                                &tf_sim,
+                                en_dd,
+                                short_block,
+                                &s2p,
+                                None,
+                                None,
+                            )
+                        } else {
+                            simulate_s1_backtest(
+                                &ds.candles,
+                                &ds.symbol,
+                                &tf_sim,
+                                init_usdt,
+                                &cfg,
+                                en_short,
+                                &ds.funding,
+                                &mkt_sim,
+                                en_dd,
+                                short_block,
+                                &s1p,
+                                "next_open",
+                                eval_start_opt,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )
+                        }
+                    },
+                ));
+                match res {
+                    Ok(Ok(bt)) => json!({
+                        "symbol": ds.symbol,
+                        "ok": true,
+                        "totalReturnPct": bt.summary.total_return_pct,
+                        "buyAndHoldPct": bt.summary.buy_and_hold_pct,
+                        "maxDrawdownPct": bt.summary.max_drawdown_pct,
+                        "winRatePct": bt.summary.win_rate_pct,
+                        "profitFactor": bt.summary.profit_factor,
+                        "tradeCount": bt.summary.trade_count,
+                        "finalEquity": bt.summary.final_equity,
+                        "totalFees": bt.summary.total_fees,
+                        "slippageLoss": bt.exact_slippage_loss.unwrap_or(0.0),
+                    }),
+                    Ok(Err(e)) => json!({"symbol": ds.symbol, "ok": false, "error": e}),
+                    Err(_) => json!({"symbol": ds.symbol, "ok": false, "error": "回测执行异常"}),
+                }
+            })
+            .collect();
+        let _ = tx.send(out);
+    });
+
+    let mut items = rx
+        .await
+        .map_err(|_| AppError::internal("多币种回测工作线程中断"))?;
+    items.extend(failed_items);
+    items.sort_by(|a, b| {
+        let a_ok = a["ok"].as_bool().unwrap_or(false);
+        let b_ok = b["ok"].as_bool().unwrap_or(false);
+        match (a_ok, b_ok) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (true, true) => {
+                let ra = a["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+                let rb = b["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+                rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            (false, false) => std::cmp::Ordering::Equal,
+        }
+    });
+
+    let ok_items: Vec<&Value> = items
+        .iter()
+        .filter(|it| it["ok"].as_bool().unwrap_or(false))
+        .collect();
+    let cnt = ok_items.len();
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    let (profitable_cnt, avg_ret, avg_dd, avg_wr, total_trades) = if cnt > 0 {
+        let prof = ok_items
+            .iter()
+            .filter(|it| it["totalReturnPct"].as_f64().unwrap_or(0.0) > 0.0)
+            .count();
+        let sum_ret: f64 = ok_items
+            .iter()
+            .map(|it| it["totalReturnPct"].as_f64().unwrap_or(0.0))
+            .sum();
+        let sum_dd: f64 = ok_items
+            .iter()
+            .map(|it| it["maxDrawdownPct"].as_f64().unwrap_or(0.0))
+            .sum();
+        let sum_wr: f64 = ok_items
+            .iter()
+            .map(|it| it["winRatePct"].as_f64().unwrap_or(0.0))
+            .sum();
+        let tot_tr: usize = ok_items
+            .iter()
+            .map(|it| it["tradeCount"].as_u64().unwrap_or(0) as usize)
+            .sum();
+        (
+            prof,
+            round2(sum_ret / cnt as f64),
+            round2(sum_dd / cnt as f64),
+            round2(sum_wr / cnt as f64),
+            tot_tr,
+        )
+    } else {
+        (0, 0.0, 0.0, 0.0, 0)
+    };
+
+    Ok(json!({
+        "strategy": req.strategy,
+        "market": market,
+        "timeframe": req.timeframe,
+        "days": req.days,
+        "initialUsdt": req.initial_usdt,
+        "items": items,
+        "summary": {
+            "symbolCount": cnt,
+            "profitableCount": profitable_cnt,
+            "avgReturnPct": avg_ret,
+            "avgMaxDrawdownPct": avg_dd,
+            "avgWinRatePct": avg_wr,
+            "totalTrades": total_trades,
+        }
+    }))
 }

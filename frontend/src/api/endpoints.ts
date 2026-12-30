@@ -7,26 +7,25 @@ import { useWatchlistStore } from "@/stores/useWatchlistStore";
 import type {
   AgentChatContext,
   AgentChatMessage,
-  AgentChatReply,
   AgentChatThread,
   AgentStreamEvent,
-  OptimizerProposal,
+  ParamActionProposal,
 } from "@/types/agent";
 import type {
   BacktestConfig,
   BacktestHistoryItem,
   BacktestResult,
   BacktestStrategyMeta,
+  MultiSymbolBacktestRequest,
+  MultiSymbolBacktestResponse,
   SyncS2ArchiveResponse,
 } from "@/types/backtest";
 import type {
-  CreateOptimizerSessionRequest,
+  ApplyDirectProfileRequest,
+  ApplyDirectProfileResponse,
   DriftStatus,
   OptimizerMetaResponse,
-  OptimizerSessionDetail,
-  OptimizerSessionSummary,
   StrategyProfile,
-  UnsealHoldoutResponse,
 } from "@/types/optimizer";
 import type {
   RecordTab,
@@ -510,6 +509,50 @@ export async function runBacktest(req: Partial<BacktestConfig>): Promise<Backtes
   );
 }
 
+export async function runMultiSymbolBacktest(
+  req: MultiSymbolBacktestRequest
+): Promise<MultiSymbolBacktestResponse> {
+  if (isMock()) {
+    await new Promise((r) => window.setTimeout(r, 400));
+    const items = req.symbols.map((sym, idx) => {
+      const ret = Number((((idx % 3 === 0 ? 12.4 : idx % 2 === 0 ? -4.2 : 6.8) - idx * 0.7)).toFixed(2));
+      return {
+        symbol: sym.replace("/", "").toUpperCase(),
+        ok: true,
+        totalReturnPct: ret,
+        buyAndHoldPct: Number((ret * 0.65 - 2).toFixed(2)),
+        maxDrawdownPct: Number((8.5 + (idx % 4) * 3.1).toFixed(2)),
+        winRatePct: Number((42 + (idx % 5) * 4.5).toFixed(1)),
+        profitFactor: Number((ret > 0 ? 1.25 + idx * 0.08 : 0.85).toFixed(2)),
+        tradeCount: 18 + idx * 3,
+      };
+    });
+    items.sort((a, b) => (b.totalReturnPct ?? 0) - (a.totalReturnPct ?? 0));
+    const cnt = items.length || 1;
+    return {
+      strategy: req.strategy,
+      market: req.market,
+      timeframe: req.timeframe,
+      days: req.days,
+      initialUsdt: req.initialUsdt,
+      items,
+      summary: {
+        symbolCount: items.length,
+        profitableCount: items.filter((i) => (i.totalReturnPct ?? 0) > 0).length,
+        avgReturnPct: Number((items.reduce((s, i) => s + (i.totalReturnPct ?? 0), 0) / cnt).toFixed(2)),
+        avgMaxDrawdownPct: Number((items.reduce((s, i) => s + (i.maxDrawdownPct ?? 0), 0) / cnt).toFixed(2)),
+        avgWinRatePct: Number((items.reduce((s, i) => s + (i.winRatePct ?? 0), 0) / cnt).toFixed(1)),
+        totalTrades: items.reduce((s, i) => s + (i.tradeCount ?? 0), 0),
+      },
+    };
+  }
+  return apiFetch<MultiSymbolBacktestResponse>(
+    "/api/v1/backtest/multi-eval",
+    { method: "POST", body: JSON.stringify(req) },
+    180_000
+  );
+}
+
 export async function cancelBacktest(jobId: string): Promise<{ canceled: boolean }> {
   if (isMock()) return { canceled: true };
   return apiFetch<{ canceled: boolean }>(`/api/v1/backtest/cancel/${encodeURIComponent(jobId)}`, {
@@ -654,116 +697,48 @@ export async function testLlmConnection(): Promise<TestLlmResponse> {
   return apiFetch<TestLlmResponse>("/api/v1/settings/test-llm", { method: "POST" }, 25_000);
 }
 
-type MockOptimizerModule = typeof import("./mock/mockOptimizerData");
-let mockOptModulePromise: Promise<MockOptimizerModule> | null = null;
-function loadMockOptimizer(): Promise<MockOptimizerModule> {
-  if (!mockOptModulePromise) {
-    mockOptModulePromise = import("./mock/mockOptimizerData");
-  }
-  return mockOptModulePromise;
-}
+let mockProfiles: StrategyProfile[] = [];
 
 export async function fetchOptimizerMeta(): Promise<OptimizerMetaResponse> {
   if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.getMockOptimizerMeta();
+    const activeS1 = mockProfiles.find(
+      (p) => p.strategy === "s1_donchian" && p.status === "ACTIVE"
+    );
+    const activeS2 = mockProfiles.find(
+      (p) => p.strategy === "s2_oi_funding" && p.status === "ACTIVE"
+    );
+    return {
+      mode: "PAPER",
+      strategiesEnabled: {
+        s1_donchian: true,
+        s2a_squeeze_long: true,
+        s2b_exhaustion_short: true,
+      },
+      runtimeRiskConfig: {
+        leverage: 3,
+        riskPerTradePct: 2,
+        maxNotionalEquityRatio: 0.8,
+        maxConcurrentPositions: 3,
+        dailyMaxLossPct: 6,
+        maxDrawdownPct: 20,
+        feeRate: 0.0005,
+        slippageRate: 0.0005,
+      },
+      activeS1ProfileId: activeS1?.profileId ?? "",
+      activeS1ProfileStatus: activeS1 ? "ACTIVE" : "DEFAULT",
+      activeS1Params: activeS1?.params ?? {},
+      activeS2ProfileId: activeS2?.profileId ?? "",
+      activeS2ProfileStatus: activeS2 ? "ACTIVE" : "DEFAULT",
+      activeS2Params: activeS2?.params ?? {},
+      defaultPool: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"],
+    };
   }
   return apiFetch<OptimizerMetaResponse>("/api/v1/optimizer/meta");
 }
 
-export async function startOptimizerSession(
-  req: CreateOptimizerSessionRequest
-): Promise<{ sessionId: string; status: string }> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    const res = mock.createMockOptimizerSession(req);
-    if (req.threadId && mockAgentMessages.has(req.threadId)) {
-      const list = mockAgentMessages.get(req.threadId) ?? [];
-      list.push({
-        id: mockAgentSeq++,
-        threadId: req.threadId,
-        role: "system_card",
-        content: `已启动优化会话 ${res.sessionId}`,
-        toolCalls: [],
-        metadata: { cardType: "session_launched", sessionId: res.sessionId },
-        model: "",
-        createdAtTs: Date.now(),
-      });
-      mockAgentMessages.set(req.threadId, list);
-      const t = mockAgentThreads.find((x) => x.threadId === req.threadId);
-      if (t) {
-        t.context = { ...t.context, activeSessionId: res.sessionId };
-        t.updatedAtTs = Date.now();
-      }
-    }
-    return res;
-  }
-  return apiFetch<{ sessionId: string; status: string }>("/api/v1/optimizer/sessions", {
-    method: "POST",
-    body: JSON.stringify(req),
-  });
-}
-
-export async function fetchOptimizerSessions(): Promise<OptimizerSessionSummary[]> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.getMockOptimizerSessions();
-  }
-  return apiFetch<OptimizerSessionSummary[]>("/api/v1/optimizer/sessions");
-}
-
-export async function fetchOptimizerSessionDetail(
-  sessionId: string
-): Promise<OptimizerSessionDetail> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.getMockOptimizerDetail(sessionId);
-  }
-  return apiFetch<OptimizerSessionDetail>(
-    `/api/v1/optimizer/sessions/${encodeURIComponent(sessionId)}`
-  );
-}
-
-export async function cancelOptimizerSession(sessionId: string): Promise<{ canceled: boolean }> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.cancelMockOptimizerSession(sessionId);
-  }
-  return apiFetch<{ canceled: boolean }>(
-    `/api/v1/optimizer/sessions/${encodeURIComponent(sessionId)}/cancel`,
-    { method: "POST" }
-  );
-}
-
-export async function deleteOptimizerSession(
-  sessionId: string
-): Promise<{ deleted: boolean; sessionId: string }> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.deleteMockOptimizerSession(sessionId);
-  }
-  return apiFetch<{ deleted: boolean; sessionId: string }>(
-    `/api/v1/optimizer/sessions/${encodeURIComponent(sessionId)}`,
-    { method: "DELETE" }
-  );
-}
-
-export async function unsealOptimizerHoldout(sessionId: string): Promise<UnsealHoldoutResponse> {
-  if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.unsealMockHoldout(sessionId);
-  }
-  return apiFetch<UnsealHoldoutResponse>(
-    `/api/v1/optimizer/sessions/${encodeURIComponent(sessionId)}/unseal-holdout`,
-    { method: "POST" },
-    120_000
-  );
-}
-
 export async function fetchStrategyProfiles(): Promise<StrategyProfile[]> {
   if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.getMockStrategyProfiles();
+    return [...mockProfiles].sort((a, b) => b.createdAtTs - a.createdAtTs);
   }
   return apiFetch<StrategyProfile[]>("/api/v1/optimizer/profiles");
 }
@@ -772,11 +747,26 @@ export async function activateStrategyProfile(
   profileId: string
 ): Promise<{ profile: StrategyProfile; engineSynced: boolean; syncWarning: string }> {
   if (isMock()) {
-    const mock = await loadMockOptimizer();
-    const res = mock.activateMockStrategyProfile(profileId);
+    const target = mockProfiles.find((p) => p.profileId === profileId);
+    if (!target) throw new Error("方案不存在");
+    mockProfiles = mockProfiles.map((p) =>
+      p.strategy === target.strategy
+        ? {
+            ...p,
+            status: p.profileId === profileId ? "ACTIVE" : "CANDIDATE",
+            activatedAtTs: p.profileId === profileId ? Date.now() : p.activatedAtTs,
+          }
+        : p
+    );
+    const updated = mockProfiles.find((p) => p.profileId === profileId) as StrategyProfile;
     const mockData = await loadMockData();
-    mockData.updateMockSettings({ config: { active_s1_profile_id: profileId } });
-    return res;
+    mockData.updateMockSettings({
+      config:
+        updated.strategy === "s2_oi_funding"
+          ? { active_s2_profile_id: profileId }
+          : { active_s1_profile_id: profileId },
+    });
+    return { profile: updated, engineSynced: true, syncWarning: "" };
   }
   return apiFetch<{ profile: StrategyProfile; engineSynced: boolean; syncWarning: string }>(
     `/api/v1/optimizer/profiles/${encodeURIComponent(profileId)}/activate`,
@@ -784,18 +774,101 @@ export async function activateStrategyProfile(
   );
 }
 
+export async function applyDirectStrategyProfile(
+  req: ApplyDirectProfileRequest
+): Promise<ApplyDirectProfileResponse> {
+  if (isMock()) {
+    const mockId = `mock_${req.strategy}_${Date.now()}`;
+    const shouldActivate = req.activateNow !== false;
+    const created: StrategyProfile = {
+      profileId: mockId,
+      strategy: req.strategy,
+      version: 1,
+      status: shouldActivate ? "ACTIVE" : "CANDIDATE",
+      integrityOk: true,
+      sessionId: req.sessionId ?? "",
+      trialId: req.trialId ?? "",
+      datasetFingerprint: `direct_${req.source}`,
+      params: req.params,
+      oosBaseline: {
+        timeframe: req.timeframe,
+        expectancyR: 0.15,
+        stdR: 1.2,
+        profitFactor: Number(req.metrics?.profitFactor ?? 1.2),
+        winRatePct: Number(req.metrics?.winRatePct ?? 42),
+        maxConsecutiveLosses: Number(req.metrics?.maxConsecutiveLosses ?? 5),
+        oosMaxDrawdownPct: Number(req.metrics?.maxDrawdownPct ?? 0),
+        assumedSlippageRate: 0.0005,
+      },
+      holdoutSummary: {
+        name: req.name || req.note,
+        source: req.source,
+        note: req.note,
+        metrics: (req.metrics ?? {}) as StrategyProfile["holdoutSummary"] extends {
+          metrics: infer M;
+        }
+          ? M
+          : never,
+        stress: {},
+      },
+      sha256: "mock-hmac",
+      createdAtTs: Date.now(),
+      activatedAtTs: shouldActivate ? Date.now() : null,
+    };
+    mockProfiles = [
+      created,
+      ...mockProfiles.map((p) =>
+        shouldActivate && p.strategy === req.strategy ? { ...p, status: "CANDIDATE" } : p
+      ),
+    ];
+    return {
+      profile: created,
+      engineSynced: true,
+      syncWarning: "",
+      mode: "PAPER",
+      activated: shouldActivate,
+    };
+  }
+  return apiFetch<ApplyDirectProfileResponse>("/api/v1/optimizer/profiles/apply-direct", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export async function deleteStrategyProfile(
+  profileId: string
+): Promise<{ deleted: boolean; profileId: string }> {
+  if (isMock()) {
+    mockProfiles = mockProfiles.filter(
+      (p) => !(p.profileId === profileId && p.status !== "ACTIVE")
+    );
+    return { deleted: true, profileId };
+  }
+  return apiFetch<{ deleted: boolean; profileId: string }>(
+    `/api/v1/optimizer/profiles/${encodeURIComponent(profileId)}`,
+    { method: "DELETE" }
+  );
+}
+
 export async function fetchDriftStatus(): Promise<DriftStatus> {
   if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.getMockDriftStatus();
+    return {
+      level: "NORMAL",
+      riskScale: 1,
+      strategy: "s1_donchian",
+      mode: "PAPER",
+      triggers: [],
+      metrics: { tradeCount: 0, consecLosses: 0, stratDdPct: 0 },
+      baseline: { expectancyR: 0.15, stdR: 1.2, profitFactor: 1.2 },
+      updatedAtTs: Date.now(),
+    };
   }
   return apiFetch<DriftStatus>("/api/v1/optimizer/drift");
 }
 
 export async function resetDriftStatus(): Promise<DriftStatus> {
   if (isMock()) {
-    const mock = await loadMockOptimizer();
-    return mock.resetMockDriftStatus();
+    return fetchDriftStatus();
   }
   return apiFetch<DriftStatus>("/api/v1/optimizer/drift/reset", { method: "POST" });
 }
@@ -812,7 +885,7 @@ export async function fetchAgentThreads(): Promise<AgentChatThread[]> {
 }
 
 export async function createAgentThread(
-  title: string = "新量化对话",
+  title: string = "新调参对话",
   context: AgentChatContext = {}
 ): Promise<AgentChatThread> {
   if (isMock()) {
@@ -840,71 +913,6 @@ export async function fetchAgentMessages(threadId: string): Promise<AgentChatMes
   }
   return apiFetch<AgentChatMessage[]>(
     `/api/v1/agent/threads/${encodeURIComponent(threadId)}/messages`
-  );
-}
-
-export async function updateAgentThread(
-  threadId: string,
-  body: { title?: string; context?: Record<string, unknown> }
-): Promise<AgentChatThread> {
-  if (isMock()) {
-    const found = mockAgentThreads.find((t) => t.threadId === threadId);
-    if (!found) throw new Error(`未找到对话线程: ${threadId}`);
-    if (body.title !== undefined) found.title = body.title.trim().slice(0, 60);
-    if (body.context) found.context = { ...found.context, ...body.context };
-    found.updatedAtTs = Date.now();
-    return { ...found };
-  }
-  return apiFetch<AgentChatThread>(`/api/v1/agent/threads/${encodeURIComponent(threadId)}`, {
-    method: "PATCH",
-    body: JSON.stringify(body),
-  });
-}
-
-export async function linkSessionToThread(
-  threadId: string,
-  body: { sessionId: string; appendCard?: boolean; cardType?: string; summary?: string }
-): Promise<{ thread: AgentChatThread; cardMessage: AgentChatMessage | null }> {
-  if (isMock()) {
-    const found = mockAgentThreads.find((t) => t.threadId === threadId);
-    if (!found) throw new Error(`未找到对话线程: ${threadId}`);
-    const prev = Array.isArray(found.context.linkedSessionIds)
-      ? (found.context.linkedSessionIds as string[])
-      : [];
-    const linked = [body.sessionId, ...prev.filter((id) => id !== body.sessionId)].slice(0, 30);
-    found.context = {
-      ...found.context,
-      activeSessionId: body.sessionId,
-      linkedSessionIds: linked,
-    };
-    found.updatedAtTs = Date.now();
-    let cardMessage: AgentChatMessage | null = null;
-    if (body.appendCard !== false) {
-      cardMessage = {
-        id: mockAgentSeq++,
-        threadId,
-        role: "system_card",
-        content: body.summary || `已关联优化会话 ${body.sessionId}`,
-        toolCalls: [],
-        metadata: {
-          cardType: body.cardType || "session_linked",
-          sessionId: body.sessionId,
-        },
-        model: "",
-        createdAtTs: Date.now(),
-      };
-      const list = mockAgentMessages.get(threadId) ?? [];
-      list.push(cardMessage);
-      mockAgentMessages.set(threadId, list);
-    }
-    return { thread: { ...found }, cardMessage };
-  }
-  return apiFetch<{ thread: AgentChatThread; cardMessage: AgentChatMessage | null }>(
-    `/api/v1/agent/threads/${encodeURIComponent(threadId)}/link-session`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
   );
 }
 
@@ -974,68 +982,56 @@ export async function streamAgentChatMessage(
 
     onEvent({ event: "meta", data: { threadId: tid, userMessage: userMsg, model: "mock-deepseek-chat" } });
 
-    const wantsProposal = /优化|提案|方案|新建|收窄|实验/.test(req.message);
+    const wb = (req.context?.workbench ?? {}) as Record<string, unknown>;
+    const strategy = String(wb.strategy ?? "s1_donchian");
+    const symbol = String(wb.symbol ?? "ETHUSDT");
+    const timeframe = String(wb.timeframe ?? (strategy === "s2_oi_funding" ? "15m" : "1h"));
+    const days = Number(wb.days ?? 30);
+
     const call1 = `mock_call_${now}_1`;
-    onEvent({ event: "tool_start", data: { callId: call1, tool: "get_system_config_and_params", args: {} } });
-    await wait(180);
-    onEvent({ event: "tool_end", data: { callId: call1, tool: "get_system_config_and_params", args: {}, resultBytes: 842 } });
+    onEvent({ event: "tool_start", data: { callId: call1, tool: "run_backtest_batch", args: {} } });
+    await wait(240);
+    onEvent({ event: "tool_end", data: { callId: call1, tool: "run_backtest_batch", args: {}, resultBytes: 912 } });
 
-    const proposals: OptimizerProposal[] = [];
-    if (wantsProposal) {
-      const call2 = `mock_call_${now}_2`;
-      onEvent({
-        event: "tool_start",
-        data: { callId: call2, tool: "propose_optimizer_run", args: { lookbackMonths: 12, maxRounds: 3 } },
-      });
-      await wait(240);
-      const proposal: OptimizerProposal = {
-        proposalId: `prop_mock_${now}`,
-        title: "收窄震荡过滤 · S1 防过拟合优化方案",
-        rationale: "根据演示账本归因，横盘震荡贡献了 60.4% 的总亏损；建议收窄 ADX 阈值下限至 18 并保持硬风控红线锁定。",
-        strategy: "s1_donchian",
-        timeframe: "1h",
-        symbols: ["ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "SUIUSDT"],
-        lookbackMonths: 12,
-        maxRounds: 3,
-        trialsPerRound: 20,
-        isDays: 90,
-        oosDays: 30,
-        embargoDays: 0,
-        minOosTrades: 80,
-        enableShort: true,
-        initialUsdt: 500,
-        searchSpaceOverride: {
-          adx_threshold: { min: 18, max: 30 },
-          dc_entry_period: { min: 16, max: 36 },
-        },
-        spaceDiffs: [
-          { param: "adx_threshold", label: "ADX 过滤阈值", defaultMin: 14, defaultMax: 32, min: 18, max: 30, step: 2, hardMin: 14, hardMax: 32 },
-          { param: "dc_entry_period", label: "突破入场周期", defaultMin: 12, defaultMax: 48, min: 16, max: 36, step: 2, hardMin: 12, hardMax: 48 },
-        ],
-        estimatedFolds: 6,
-        devDays: 288,
-        holdoutDays: 72,
-        estimatedTrials: 61,
-        createdAtTs: now,
-      };
-      proposals.push(proposal);
-      onEvent({ event: "tool_end", data: { callId: call2, tool: "propose_optimizer_run", args: {}, resultBytes: 918 } });
-      onEvent({ event: "proposal", data: { proposal } });
-    }
+    const paramAction: ParamActionProposal = {
+      actionId: `act_mock_${now}`,
+      title: "演示 · 放宽追踪止盈提升盈利",
+      rationale: "当前处于离线演示模式，此卡片用于预览「主图预览」和「启用到模拟盘」流程。",
+      strategy,
+      symbol,
+      market: "futures",
+      timeframe,
+      days,
+      params:
+        strategy === "s2_oi_funding"
+          ? { s2a_trailing_callback_pct: 2.2, s2a_sl_atr_mult: 1.8 }
+          : { dc_entry_period: 24, adx_threshold: 22, trailing_atr_mult: 3.0 },
+      paramDiffs:
+        strategy === "s2_oi_funding"
+          ? [
+              { param: "s2a_trailing_callback_pct", label: "2A 追踪回撤%", currentVal: 1.8, newVal: 2.2 },
+              { param: "s2a_sl_atr_mult", label: "2A 止损倍数", currentVal: 1.5, newVal: 1.8 },
+            ]
+          : [
+              { param: "dc_entry_period", label: "突破入场周期", currentVal: 20, newVal: 24 },
+              { param: "adx_threshold", label: "趋势强弱门槛", currentVal: 20, newVal: 22 },
+              { param: "trailing_atr_mult", label: "追踪止盈倍数", currentVal: 2.5, newVal: 3.0 },
+            ],
+      metrics: {
+        totalReturnPct: 14.6,
+        maxDrawdownPct: 9.8,
+        profitFactor: 1.48,
+        winRatePct: 46.2,
+        tradeCount: 28,
+      },
+      createdAtTs: now,
+    };
+    onEvent({ event: "param_action", data: { paramAction } });
 
-    const reasoning = "正在核对当前激活 S1 参数、硬风控红线与横盘亏损归因，确保提案区间符合 4 维白名单与至少 2 折 WFA 要求。";
-    for (let i = 0; i < reasoning.length; i += 12) {
-      await wait(25);
-      onEvent({ event: "reasoning_delta", data: { text: reasoning.slice(i, i + 12) } });
-    }
-
-    const content = wantsProposal
-      ? `已完成只读账本核验并生成 **优化启动提案卡片**（不会自动运行，请点击下方卡片确认）：\n\n| 参数 | 默认区间 | 提案收缩区间 |\n| :--- | :--- | :--- |\n| \`adx_threshold\` | 14 ~ 32 | **18 ~ 30** |\n| \`dc_entry_period\` | 12 ~ 48 | **16 ~ 36** |\n\n- 预估 WFA 折数：**6 折**（Dev 288 天 / Holdout 72 天物理隔离）\n- 硬风控红线保持锁定（3x 逐仓 / 单笔 2% / 日亏 6% / 总回撤 20%）`
-      : `当前为 **Mock 离线演示模式**。\n\n| 检查项 | 当前状态 | 门槛 |\n| :--- | :--- | :--- |\n| 样本外最大回撤 | 13.80% | <= 18.0% |\n| 邻域高原正期望率 | 91.7% | >= 80% |\n| 2x 滑点压测收益 | +13.60% | > 0% |\n\n你可以试着输入「帮我设计并提案一个新的 S1 优化实验」体验交互式提案卡片与启动流。`;
-
+    const content = `### 结论\n当前为离线演示模式，模拟测算有一套更稳的调参思路（收益 **+14.6%**，最大回撤 **9.8%**）。\n\n### 改动方案\n- 按下方卡片微调已解锁的趋势与止盈参数。\n\n### 为什么这样改\n稍微放宽追踪止盈回撤空间、抬高入场强弱门槛，可以少吃震荡里的来回止损，让大行情多跑一段。`;
     let acc = "";
     for (let i = 0; i < content.length; i += 14) {
-      await wait(22);
+      await wait(20);
       const chunk = content.slice(i, i + 14);
       acc += chunk;
       onEvent({ event: "delta", data: { text: chunk } });
@@ -1046,8 +1042,8 @@ export async function streamAgentChatMessage(
       threadId: tid,
       role: "assistant",
       content: acc,
-      toolCalls: [{ tool: "get_system_config_and_params", args: {}, resultBytes: 842 }],
-      metadata: { proposals, reasoning },
+      toolCalls: [{ tool: "run_backtest_batch", args: {}, resultBytes: 912 }],
+      metadata: { paramActions: [paramAction] },
       model: "mock-deepseek-chat",
       createdAtTs: Date.now(),
     };
@@ -1113,58 +1109,4 @@ export async function streamAgentChatMessage(
   } finally {
     reader.releaseLock();
   }
-}
-
-export async function sendAgentChatMessage(
-  req: {
-    threadId?: string | null;
-    message: string;
-    context?: AgentChatContext;
-  },
-  options?: { signal?: AbortSignal }
-): Promise<AgentChatReply> {
-  if (isMock()) {
-    if (options?.signal?.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-    const now = Date.now();
-    let tid = req.threadId ?? "";
-    if (!tid || !mockAgentMessages.has(tid)) {
-      const created = await createAgentThread(req.message.slice(0, 20), req.context);
-      tid = created.threadId;
-    }
-    const userMsg: AgentChatMessage = {
-      id: mockAgentSeq++,
-      threadId: tid,
-      role: "user",
-      content: req.message,
-      toolCalls: [],
-      model: "",
-      createdAtTs: now,
-    };
-    const asstMsg: AgentChatMessage = {
-      id: mockAgentSeq++,
-      threadId: tid,
-      role: "assistant",
-      content:
-        "当前为 **Mock 离线演示模式**。\n- 切回真实后端后，我会通过只读工具直连 SQLite 账本，帮你解释参数（如 `adx_threshold`、`dc_entry_period`、`init_sl_atr_mult`、`trailing_atr_mult`）并审计优化会话、压力测试、AI 校验记录与实盘退化状态。\n- 本面板严格只读，**无权下单或改动风控红线**。",
-      toolCalls: [
-        { tool: "get_system_config_and_params", args: {}, resultBytes: 842 },
-      ],
-      model: "mock-deepseek-chat",
-      createdAtTs: now + 50,
-    };
-    const nextList = [...(mockAgentMessages.get(tid) ?? []), userMsg, asstMsg];
-    mockAgentMessages.set(tid, nextList);
-    return { threadId: tid, userMessage: userMsg, assistantMessage: asstMsg };
-  }
-  return apiFetch<AgentChatReply>(
-    "/api/v1/agent/chat",
-    {
-      method: "POST",
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    },
-    120_000
-  );
 }

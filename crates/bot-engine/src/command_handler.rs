@@ -1,6 +1,6 @@
 use crate::engine_core::TradingEngine;
 use bot_bus::{BusCommand, BusReply};
-use bot_core::{RiskState, S1Params};
+use bot_core::{RiskState, S1Params, S2Params};
 use bot_domain::config::{
     validate_watchlist_groups, validate_watchlist_tags, BotConfig, WatchlistGroupRecord,
     WatchlistItemRecord, WatchlistTagRecord,
@@ -316,6 +316,11 @@ pub async fn dispatch_command(engine: &TradingEngine, cmd: BusCommand) -> BusRep
         "ACTIVATE_PROFILE" => {
             let profile_id = p["profileId"].as_str().unwrap_or("").trim();
             if profile_id.is_empty() {
+                let strat = p["strategy"].as_str().unwrap_or("s1_donchian");
+                if strat.starts_with("s2") {
+                    engine.set_active_s2_params(S2Params::default()).await;
+                    return BusReply::ok(cid, json!({"activeProfileId": "", "timeframe": "15m"}));
+                }
                 engine
                     .set_active_s1_params(S1Params::default(), "1h".to_string(), None)
                     .await;

@@ -9,24 +9,6 @@ async fn sqlite_26_tables_and_core_constraints() {
     let cnt = repo.count_tables().await.unwrap();
     assert_eq!(cnt, 26, "expected exactly 26 tables, got {cnt}");
 
-    // Holdout atomic unseal lock
-    repo.create_or_reuse_sealed_audit(
-        "fp_test_1",
-        "sess_1",
-        "s1_donchian",
-        &[
-            "ETHUSDT".to_string(),
-            "SOLUSDT".to_string(),
-            "BNBUSDT".to_string(),
-        ],
-        1_000_000,
-        2_000_000,
-    )
-    .await
-    .unwrap();
-    assert!(repo.try_acquire_holdout_unseal("fp_test_1").await.unwrap());
-    assert!(!repo.try_acquire_holdout_unseal("fp_test_1").await.unwrap());
-
     // Partial unique index on fills
     let f = bot_storage::FillInsert {
         order_id: None,

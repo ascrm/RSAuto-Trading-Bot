@@ -1,6 +1,6 @@
 use axum::extract::ws::{Message, WebSocket};
 use bot_bus::{
-    BusAdapter, PUB_ACCOUNT, PUB_BACKTEST, PUB_KLINE, PUB_LOG, PUB_OPTIMIZER, PUB_RISK, PUB_TICKER,
+    BusAdapter, PUB_ACCOUNT, PUB_BACKTEST, PUB_KLINE, PUB_LOG, PUB_RISK, PUB_TICKER,
     SNAP_ACCOUNT, SNAP_HEALTH, SNAP_TICKERS,
 };
 use bot_storage::now_ms;
@@ -147,7 +147,6 @@ impl WsHub {
                 PUB_LOG,
                 PUB_RISK,
                 PUB_BACKTEST,
-                PUB_OPTIMIZER,
             ]);
             loop {
                 tokio::select! {
@@ -194,10 +193,6 @@ impl WsHub {
                             PUB_BACKTEST => {
                                 let frame = json!({"type": "BACKTEST_PROGRESS", "data": payload});
                                 me.broadcast_matching(&frame, false, |s| s.contains("backtest")).await;
-                            }
-                            PUB_OPTIMIZER => {
-                                let frame = json!({"type": "OPTIMIZER_PROGRESS", "data": payload});
-                                me.broadcast_matching(&frame, false, |s| s.contains("optimizer")).await;
                             }
                             _ => {}
                         }

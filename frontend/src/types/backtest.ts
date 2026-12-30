@@ -216,3 +216,58 @@ export interface SyncS2ArchiveResponse {
   oiRowsAdded: number;
   ratioRowsAdded: number;
 }
+
+export interface MultiSymbolBacktestRequest {
+  strategy: string;
+  symbols: string[];
+  market: MarketType;
+  timeframe: KLineInterval;
+  days: number;
+  initialUsdt: number;
+  feeRate?: number;
+  slippageRate?: number;
+  leverage?: number;
+  riskPerTradePct?: number;
+  maxNotionalEquityRatio?: number;
+  enableDrawdownGuard?: boolean;
+  dailyMaxLossPct?: number;
+  maxDrawdownPct?: number;
+  shortFundingBlockPct?: number;
+  enableShort: boolean;
+  enable2a: boolean;
+  enable2b: boolean;
+  s1Params?: Partial<S1BacktestParams>;
+  s2Params?: Partial<S2BacktestParams>;
+}
+
+export interface MultiSymbolBacktestItem {
+  symbol: string;
+  ok: boolean;
+  error?: string;
+  totalReturnPct?: number;
+  buyAndHoldPct?: number;
+  maxDrawdownPct?: number;
+  winRatePct?: number;
+  profitFactor?: number;
+  tradeCount?: number;
+  finalEquity?: number;
+  totalFees?: number;
+  slippageLoss?: number;
+}
+
+export interface MultiSymbolBacktestResponse {
+  strategy: string;
+  market: MarketType;
+  timeframe: KLineInterval;
+  days: number;
+  initialUsdt: number;
+  items: MultiSymbolBacktestItem[];
+  summary: {
+    symbolCount: number;
+    profitableCount: number;
+    avgReturnPct: number;
+    avgMaxDrawdownPct: number;
+    avgWinRatePct: number;
+    totalTrades: number;
+  };
+}

@@ -1,5 +1,5 @@
 import { Controller, type Control, type FieldErrors } from "react-hook-form";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Lock, Unlock } from "lucide-react";
 import { z } from "zod";
 import {
   DEFAULT_RISK_PARAMS,
@@ -495,6 +495,78 @@ export function isStrategyParamsModified(values: BacktestFormValues, isS2: boole
   );
 }
 
+export const S1_CORE_PARAM_KEYS = [
+  "dc_entry_period",
+  "adx_threshold",
+  "init_sl_atr_mult",
+  "trailing_atr_mult",
+];
+
+export const S1_ALL_SNAKE_KEYS = [
+  "ema_period",
+  "dc_entry_period",
+  "dc_exit_period",
+  "atr_period",
+  "adx_period",
+  "adx_threshold",
+  "vol_ma_period",
+  "vol_multiplier",
+  "max_stretch_atr",
+  "init_sl_atr_mult",
+  "min_sl_pct",
+  "max_sl_pct",
+  "breakeven_r",
+  "trailing_atr_mult",
+  "cooldown_hours",
+];
+
+export const S2_CORE_PARAM_KEYS = [
+  "s2a_oi_15m_min_pct",
+  "s2a_taker_ratio_min",
+  "s2a_sl_atr_mult",
+  "s2a_trailing_callback_pct",
+  "s2b_change_24h_min_pct",
+  "s2b_sl_atr_mult",
+];
+
+export const S2_ALL_SNAKE_KEYS = [
+  "atr_period",
+  "min_quote_volume_24h",
+  "s2a_oi_15m_min_pct",
+  "s2a_oi_1h_min_pct",
+  "s2a_gain_min_pct",
+  "s2a_gain_max_pct",
+  "s2a_breakout_lookback",
+  "s2a_taker_ratio_min",
+  "s2a_funding_max_pct",
+  "s2a_sl_atr_mult",
+  "s2a_min_sl_pct",
+  "s2a_max_sl_pct",
+  "s2a_trailing_act_pct",
+  "s2a_trailing_callback_pct",
+  "s2a_oi_exit_drop_pct",
+  "s2a_oi_exit_min_profit_pct",
+  "s2a_max_hold_hours",
+  "s2a_time_stop_min_profit_pct",
+  "s2b_change_24h_min_pct",
+  "s2b_stall_bars",
+  "s2b_break_low_lookback",
+  "s2b_drop_min_pct",
+  "s2b_drop_max_pct",
+  "s2b_oi_drop_min_pct",
+  "s2b_taker_ratio_max",
+  "s2b_funding_min_pct",
+  "s2b_sl_atr_mult",
+  "s2b_max_sl_pct",
+  "s2b_partial_r",
+  "s2b_partial_ratio_pct",
+  "s2b_trailing_act_pct",
+  "s2b_trailing_callback_pct",
+  "s2b_max_hold_hours",
+  "s2b_time_stop_min_profit_pct",
+  "s2b_cooldown_hours",
+];
+
 interface ParamNumberFieldProps {
   control: Control<BacktestFormValues>;
   errors: FieldErrors<BacktestFormValues>;
@@ -509,6 +581,9 @@ interface ParamNumberFieldProps {
   disabled?: boolean;
   overrideValue?: string | number;
   help?: string;
+  lockKey?: string;
+  unlocked?: boolean;
+  onToggleLock?: (key: string) => void;
 }
 
 function ParamNumberField({
@@ -525,15 +600,48 @@ function ParamNumberField({
   disabled = false,
   overrideValue,
   help,
+  lockKey,
+  unlocked = false,
+  onToggleLock,
 }: ParamNumberFieldProps) {
   const errMsg = errors[name]?.message;
   return (
     <div className="space-y-1">
-      <div className="flex items-center gap-1">
-        <label className="min-w-0 truncate text-[11px] font-medium text-muted">
-          {label}
-        </label>
-        {help ? <HelpTip content={help} /> : null}
+      <div className="flex items-center justify-between gap-1">
+        <div className="flex min-w-0 items-center gap-1">
+          <label className="min-w-0 truncate text-[11px] font-medium text-muted">
+            {label}
+          </label>
+          {help ? <HelpTip content={help} /> : null}
+        </div>
+        {lockKey && onToggleLock ? (
+          <Tooltip
+            content={
+              unlocked
+                ? "AI 可改此参数（点击锁定）"
+                : "已锁定，AI 不可改（点击解锁）"
+            }
+          >
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onToggleLock(lockKey)}
+              aria-label={unlocked ? `锁定 ${label}` : `允许 AI 修改 ${label}`}
+              className={cn(
+                "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors disabled:opacity-40",
+                unlocked
+                  ? "text-accent-soft hover:bg-accent/15"
+                  : "text-muted/50 hover:bg-hover hover:text-muted"
+              )}
+            >
+              {unlocked ? (
+                <Unlock className="h-2.5 w-2.5" />
+              ) : (
+                <Lock className="h-2.5 w-2.5" />
+              )}
+            </button>
+          </Tooltip>
+        ) : null}
       </div>
       <Controller
         control={control}
@@ -577,6 +685,9 @@ interface BacktestParamsSectionsProps {
   isRunning: boolean;
   riskOpen: boolean;
   strategyOpen: boolean;
+  unlockedParams?: string[];
+  onToggleParamLock?: (key: string) => void;
+  onApplyLockPreset?: (preset: "core" | "all" | "none") => void;
   onToggleRisk: () => void;
   onToggleStrategy: () => void;
   onResetRisk: () => void;
@@ -592,6 +703,9 @@ export function BacktestParamsSections({
   isRunning,
   riskOpen,
   strategyOpen,
+  unlockedParams = [],
+  onToggleParamLock,
+  onApplyLockPreset,
   onToggleRisk,
   onToggleStrategy,
   onResetRisk,
@@ -599,6 +713,14 @@ export function BacktestParamsSections({
 }: BacktestParamsSectionsProps) {
   const riskModified = isRiskParamsModified(values, isS2);
   const strategyModified = isStrategyParamsModified(values, isS2);
+  const allSnakeKeys = isS2 ? S2_ALL_SNAKE_KEYS : S1_ALL_SNAKE_KEYS;
+  const unlockedSet = new Set(unlockedParams);
+  const unlockedCount = allSnakeKeys.filter((k) => unlockedSet.has(k)).length;
+  const lockProps = (key: string) => ({
+    lockKey: key,
+    unlocked: unlockedSet.has(key),
+    onToggleLock: onToggleParamLock,
+  });
 
   const riskSummary = isSpot
     ? `${Number(values.initialUsdt) || 500} USDT · 现货1x · 风险 ${Number(values.riskPerTradePct || 0).toFixed(1)}% · 费率 ${Number(values.feeRatePct || 0).toFixed(2)}%`
@@ -869,22 +991,61 @@ export function BacktestParamsSections({
 
         {!strategyOpen ? (
           <p className="num pl-5 text-[11px] leading-relaxed text-muted">{strategySummary}</p>
-        ) : !isS2 ? (
+        ) : (
           <div className="space-y-3 pt-1">
+            {onApplyLockPreset ? (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-line/60 bg-canvas/50 px-2 py-1.5">
+                <span className="inline-flex items-center gap-1 text-[10.5px] text-muted">
+                  <Unlock className="h-3 w-3 text-accent-soft" />
+                  AI 可调
+                  <span className="num font-medium text-ink">
+                    {unlockedCount}/{allSnakeKeys.length}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onApplyLockPreset("core")}
+                    className="rounded border border-line bg-control px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-accent/50 hover:text-ink disabled:opacity-40"
+                  >
+                    核心
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onApplyLockPreset("all")}
+                    className="rounded border border-line bg-control px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-accent/50 hover:text-ink disabled:opacity-40"
+                  >
+                    全开
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onApplyLockPreset("none")}
+                    className="rounded border border-line bg-control px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-line-strong hover:text-ink disabled:opacity-40"
+                  >
+                    全锁
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {!isS2 ? (
+              <>
             <div className="space-y-2">
               <div className="text-[10px] font-medium tracking-wide text-muted">
                 趋势与通道指标
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <ParamNumberField control={control} errors={errors} name="s1EmaPeriod" label="EMA 周期" unit="根" min={20} max={500} step={10} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1DcEntryPeriod" label="DC 入场周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1DcExitPeriod" label="DC 追踪周期" unit="根" min={0} max={100} step={1} integer disabled={isRunning} help="0 表示关闭（纯 ATR 追踪止损）。" />
-                <ParamNumberField control={control} errors={errors} name="s1AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1AdxPeriod" label="ADX 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1AdxThreshold" label="ADX 阈值" min={0} max={60} step={1} disabled={isRunning} help="0 表示关闭 ADX 过滤。" />
-                <ParamNumberField control={control} errors={errors} name="s1VolMaPeriod" label="量能均线周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1VolMultiplier" label="放量倍数" unit="x" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭放量过滤。" />
-                <ParamNumberField control={control} errors={errors} name="s1MaxStretchAtr" label="最大偏离" unit="ATR" min={0} max={30} step={0.5} disabled={isRunning} help="防追高/追空，0 表示不限制。" />
+                <ParamNumberField control={control} errors={errors} name="s1EmaPeriod" label="EMA 周期" unit="根" min={20} max={500} step={10} integer disabled={isRunning} {...lockProps("ema_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1DcEntryPeriod" label="DC 入场周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} {...lockProps("dc_entry_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1DcExitPeriod" label="DC 追踪周期" unit="根" min={0} max={100} step={1} integer disabled={isRunning} help="0 表示关闭（纯 ATR 追踪止损）。" {...lockProps("dc_exit_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} {...lockProps("atr_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1AdxPeriod" label="ADX 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} {...lockProps("adx_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1AdxThreshold" label="ADX 阈值" min={0} max={60} step={1} disabled={isRunning} help="0 表示关闭 ADX 过滤。" {...lockProps("adx_threshold")} />
+                <ParamNumberField control={control} errors={errors} name="s1VolMaPeriod" label="量能均线周期" unit="根" min={5} max={200} step={1} integer disabled={isRunning} {...lockProps("vol_ma_period")} />
+                <ParamNumberField control={control} errors={errors} name="s1VolMultiplier" label="放量倍数" unit="x" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭放量过滤。" {...lockProps("vol_multiplier")} />
+                <ParamNumberField control={control} errors={errors} name="s1MaxStretchAtr" label="最大偏离" unit="ATR" min={0} max={30} step={0.5} disabled={isRunning} help="防追高/追空，0 表示不限制。" {...lockProps("max_stretch_atr")} />
               </div>
             </div>
 
@@ -893,22 +1054,22 @@ export function BacktestParamsSections({
                 止损与追踪止盈
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <ParamNumberField control={control} errors={errors} name="s1InitSlAtrMult" label="初始止损" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1TrailingAtrMult" label="追踪回撤" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1MinSlPct" label="最小止损" unit="%" min={0.1} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1MaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s1BreakevenR" label="保本触发" unit="R" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭保本触发。" />
-                <ParamNumberField control={control} errors={errors} name="s1CooldownHours" label="止损冷却" unit="h" min={0} max={72} step={1} disabled={isRunning} />
+                <ParamNumberField control={control} errors={errors} name="s1InitSlAtrMult" label="初始止损" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} {...lockProps("init_sl_atr_mult")} />
+                <ParamNumberField control={control} errors={errors} name="s1TrailingAtrMult" label="追踪回撤" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} {...lockProps("trailing_atr_mult")} />
+                <ParamNumberField control={control} errors={errors} name="s1MinSlPct" label="最小止损" unit="%" min={0.1} max={10} step={0.1} disabled={isRunning} {...lockProps("min_sl_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s1MaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} {...lockProps("max_sl_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s1BreakevenR" label="保本触发" unit="R" min={0} max={10} step={0.1} disabled={isRunning} help="0 表示关闭保本触发。" {...lockProps("breakeven_r")} />
+                <ParamNumberField control={control} errors={errors} name="s1CooldownHours" label="止损冷却" unit="h" min={0} max={72} step={1} disabled={isRunning} {...lockProps("cooldown_hours")} />
               </div>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-3 pt-1">
+              </>
+            ) : (
+              <>
             <div className="space-y-2">
               <div className="text-[10px] font-medium tracking-wide text-muted">公共门槛</div>
               <div className="grid grid-cols-2 gap-2">
-                <ParamNumberField control={control} errors={errors} name="s2AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2MinQuoteVolumeM" label="24h 最小成交额" unit="M" min={0} max={10000} step={5} disabled={isRunning} help="单位：百万 USDT，默认 30M。" />
+                <ParamNumberField control={control} errors={errors} name="s2AtrPeriod" label="ATR 周期" unit="根" min={5} max={100} step={1} integer disabled={isRunning} {...lockProps("atr_period")} />
+                <ParamNumberField control={control} errors={errors} name="s2MinQuoteVolumeM" label="24h 最小成交额" unit="M" min={0} max={10000} step={5} disabled={isRunning} help="单位：百万 USDT，默认 30M。" {...lockProps("min_quote_volume_24h")} />
               </div>
             </div>
 
@@ -923,22 +1084,22 @@ export function BacktestParamsSections({
                 {!values.enable2a ? <span>未开启</span> : null}
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <ParamNumberField control={control} errors={errors} name="s2aOi15mMinPct" label="15m OI 增幅" unit="%" min={0} max={100} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aOi1hMinPct" label="1h OI 增幅" unit="%" min={0} max={200} step={1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aGainMinPct" label="单根最小涨幅" unit="%" min={0} max={50} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aGainMaxPct" label="单根最大涨幅" unit="%" min={0.5} max={100} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aBreakoutLookback" label="突破前 N 根" unit="根" min={2} max={96} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aTakerRatioMin" label="买卖比下限" min={0.1} max={10} step={0.05} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aFundingMaxPct" label="费率上限" unit="%" min={-1} max={2} step={0.01} allowNegative disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aSlAtrMult" label="止损倍数" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aMinSlPct" label="最小止损" unit="%" min={0.1} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aMaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aOiExitDropPct" label="OI 回落止盈" unit="%" min={0} max={50} step={0.5} disabled={isRunning} help="0 表示关闭 OI 回落止盈。" />
-                <ParamNumberField control={control} errors={errors} name="s2aOiExitMinProfitPct" label="OI 止盈门槛" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2aMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" />
-                <ParamNumberField control={control} errors={errors} name="s2aTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} />
+                <ParamNumberField control={control} errors={errors} name="s2aOi15mMinPct" label="15m OI 增幅" unit="%" min={0} max={100} step={0.5} disabled={isRunning} {...lockProps("s2a_oi_15m_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aOi1hMinPct" label="1h OI 增幅" unit="%" min={0} max={200} step={1} disabled={isRunning} {...lockProps("s2a_oi_1h_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aGainMinPct" label="单根最小涨幅" unit="%" min={0} max={50} step={0.1} disabled={isRunning} {...lockProps("s2a_gain_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aGainMaxPct" label="单根最大涨幅" unit="%" min={0.5} max={100} step={0.5} disabled={isRunning} {...lockProps("s2a_gain_max_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aBreakoutLookback" label="突破前 N 根" unit="根" min={2} max={96} step={1} integer disabled={isRunning} {...lockProps("s2a_breakout_lookback")} />
+                <ParamNumberField control={control} errors={errors} name="s2aTakerRatioMin" label="买卖比下限" min={0.1} max={10} step={0.05} disabled={isRunning} {...lockProps("s2a_taker_ratio_min")} />
+                <ParamNumberField control={control} errors={errors} name="s2aFundingMaxPct" label="费率上限" unit="%" min={-1} max={2} step={0.01} allowNegative disabled={isRunning} {...lockProps("s2a_funding_max_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aSlAtrMult" label="止损倍数" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} {...lockProps("s2a_sl_atr_mult")} />
+                <ParamNumberField control={control} errors={errors} name="s2aMinSlPct" label="最小止损" unit="%" min={0.1} max={10} step={0.1} disabled={isRunning} {...lockProps("s2a_min_sl_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aMaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} {...lockProps("s2a_max_sl_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} {...lockProps("s2a_trailing_act_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} {...lockProps("s2a_trailing_callback_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aOiExitDropPct" label="OI 回落止盈" unit="%" min={0} max={50} step={0.5} disabled={isRunning} help="0 表示关闭 OI 回落止盈。" {...lockProps("s2a_oi_exit_drop_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aOiExitMinProfitPct" label="OI 止盈门槛" unit="%" min={0} max={50} step={0.5} disabled={isRunning} {...lockProps("s2a_oi_exit_min_profit_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2aMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" {...lockProps("s2a_max_hold_hours")} />
+                <ParamNumberField control={control} errors={errors} name="s2aTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} {...lockProps("s2a_time_stop_min_profit_pct")} />
               </div>
             </div>
 
@@ -953,25 +1114,27 @@ export function BacktestParamsSections({
                 {!values.enable2b ? <span>未开启</span> : null}
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <ParamNumberField control={control} errors={errors} name="s2bChange24hMinPct" label="24h 最小涨幅" unit="%" min={0} max={300} step={1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bStallBars" label="滞涨根数" unit="根" min={1} max={24} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bBreakLowLookback" label="破低前 N 根" unit="根" min={1} max={48} step={1} integer disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bOiDropMinPct" label="OI 峰值回落" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bDropMinPct" label="最小回落" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bDropMaxPct" label="最大回落" unit="%" min={0.5} max={80} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bTakerRatioMax" label="买卖比上限" min={0.05} max={5} step={0.05} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bFundingMinPct" label="费率下限" unit="%" min={-5} max={1} step={0.05} allowNegative disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bSlAtrMult" label="止损倍数" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bMaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bPartialR" label="分批止盈" unit="R" min={0.5} max={10} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bPartialRatioPct" label="分批比例" unit="%" min={10} max={90} step={5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" />
-                <ParamNumberField control={control} errors={errors} name="s2bTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} />
-                <ParamNumberField control={control} errors={errors} name="s2bCooldownHours" label="止损冷却" unit="h" min={0} max={168} step={1} disabled={isRunning} />
+                <ParamNumberField control={control} errors={errors} name="s2bChange24hMinPct" label="24h 最小涨幅" unit="%" min={0} max={300} step={1} disabled={isRunning} {...lockProps("s2b_change_24h_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bStallBars" label="滞涨根数" unit="根" min={1} max={24} step={1} integer disabled={isRunning} {...lockProps("s2b_stall_bars")} />
+                <ParamNumberField control={control} errors={errors} name="s2bBreakLowLookback" label="破低前 N 根" unit="根" min={1} max={48} step={1} integer disabled={isRunning} {...lockProps("s2b_break_low_lookback")} />
+                <ParamNumberField control={control} errors={errors} name="s2bOiDropMinPct" label="OI 峰值回落" unit="%" min={0} max={50} step={0.5} disabled={isRunning} {...lockProps("s2b_oi_drop_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bDropMinPct" label="最小回落" unit="%" min={0} max={50} step={0.5} disabled={isRunning} {...lockProps("s2b_drop_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bDropMaxPct" label="最大回落" unit="%" min={0.5} max={80} step={0.5} disabled={isRunning} {...lockProps("s2b_drop_max_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bTakerRatioMax" label="买卖比上限" min={0.05} max={5} step={0.05} disabled={isRunning} {...lockProps("s2b_taker_ratio_max")} />
+                <ParamNumberField control={control} errors={errors} name="s2bFundingMinPct" label="费率下限" unit="%" min={-5} max={1} step={0.05} allowNegative disabled={isRunning} {...lockProps("s2b_funding_min_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bSlAtrMult" label="止损倍数" unit="ATR" min={0.5} max={10} step={0.1} disabled={isRunning} {...lockProps("s2b_sl_atr_mult")} />
+                <ParamNumberField control={control} errors={errors} name="s2bMaxSlPct" label="最大止损" unit="%" min={0.5} max={20} step={0.5} disabled={isRunning} {...lockProps("s2b_max_sl_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bPartialR" label="分批止盈" unit="R" min={0.5} max={10} step={0.5} disabled={isRunning} {...lockProps("s2b_partial_r")} />
+                <ParamNumberField control={control} errors={errors} name="s2bPartialRatioPct" label="分批比例" unit="%" min={10} max={90} step={5} disabled={isRunning} {...lockProps("s2b_partial_ratio_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bTrailingActPct" label="追踪激活" unit="%" min={0} max={50} step={0.5} disabled={isRunning} {...lockProps("s2b_trailing_act_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bTrailingCallbackPct" label="追踪回撤" unit="%" min={0.1} max={20} step={0.1} disabled={isRunning} {...lockProps("s2b_trailing_callback_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bMaxHoldHours" label="最长持仓" unit="h" min={0} max={168} step={1} disabled={isRunning} help="0 表示关闭时间止损。" {...lockProps("s2b_max_hold_hours")} />
+                <ParamNumberField control={control} errors={errors} name="s2bTimeStopMinProfitPct" label="超时最低浮盈" unit="%" min={-10} max={20} step={0.5} allowNegative disabled={isRunning} {...lockProps("s2b_time_stop_min_profit_pct")} />
+                <ParamNumberField control={control} errors={errors} name="s2bCooldownHours" label="止损冷却" unit="h" min={0} max={168} step={1} disabled={isRunning} {...lockProps("s2b_cooldown_hours")} />
               </div>
             </div>
+              </>
+            )}
           </div>
         )}
       </div>

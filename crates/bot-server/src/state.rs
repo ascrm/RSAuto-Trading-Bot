@@ -3,7 +3,7 @@ use bot_bus::BusAdapter;
 use bot_domain::config::{AppPaths, EnvSettings};
 use bot_engine::TradingEngine;
 use bot_exchange::BinanceRestClient;
-use bot_optimizer::{OptimizerOrchestrator, QuantChatAgent, StrategyProfileStore};
+use bot_optimizer::{QuantChatAgent, StrategyProfileStore};
 use bot_storage::{MarketDataStore, SqliteRepository};
 use dashmap::DashMap;
 use std::sync::atomic::AtomicBool;
@@ -19,7 +19,6 @@ pub struct AppState {
     pub bus: Arc<dyn BusAdapter>,
     pub rest: Arc<RwLock<Arc<BinanceRestClient>>>,
     pub engine: Arc<TradingEngine>,
-    pub optimizer: Arc<OptimizerOrchestrator>,
     pub chat_agent: Arc<QuantChatAgent>,
     pub profiles: Arc<StrategyProfileStore>,
     pub rayon_pool: Arc<rayon::ThreadPool>,

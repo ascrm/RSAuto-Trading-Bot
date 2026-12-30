@@ -23,9 +23,6 @@ pub enum BotError {
     #[error("未找到资源: {0}")]
     NotFound(String),
 
-    #[error("锁箱已锁定: {0}")]
-    VaultLocked(String),
-
     #[error("参数包签名校验失败: {0}")]
     ProfileTampered(String),
 
@@ -82,7 +79,7 @@ impl BotError {
             Self::Api { status, .. } => *status,
             Self::InvalidInput(_) => 400,
             Self::NotFound(_) => 404,
-            Self::VaultLocked(_) | Self::ProfileTampered(_) => 403,
+            Self::ProfileTampered(_) => 403,
             Self::Http(_) => 502,
             Self::Storage(_) | Self::Internal(_) => 500,
         }
@@ -93,7 +90,6 @@ impl BotError {
             Self::Api { code, .. } => code.clone(),
             Self::InvalidInput(_) => "INVALID_INPUT".to_string(),
             Self::NotFound(_) => "NOT_FOUND".to_string(),
-            Self::VaultLocked(_) => "HOLDOUT_VAULT_LOCKED".to_string(),
             Self::ProfileTampered(_) => "PROFILE_TAMPERED".to_string(),
             Self::Http(_) => "UPSTREAM_ERROR".to_string(),
             Self::Storage(_) => "STORAGE_ERROR".to_string(),

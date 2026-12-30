@@ -14,7 +14,6 @@ pub const PUB_ACCOUNT: &str = "bot:pub:account";
 pub const PUB_LOG: &str = "bot:pub:log";
 pub const PUB_RISK: &str = "bot:pub:risk";
 pub const PUB_BACKTEST: &str = "bot:pub:backtest";
-pub const PUB_OPTIMIZER: &str = "bot:pub:optimizer";
 
 pub const SNAP_ACCOUNT: &str = "bot:snap:account";
 pub const SNAP_HEALTH: &str = "bot:snap:health";
@@ -25,10 +24,7 @@ pub const PRIORITY_QUEUE_CAP: usize = 512;
 pub const MARKET_QUEUE_CAP: usize = 256;
 
 pub fn is_priority_channel(channel: &str) -> bool {
-    matches!(
-        channel,
-        PUB_RISK | PUB_ACCOUNT | PUB_BACKTEST | PUB_OPTIMIZER
-    )
+    matches!(channel, PUB_RISK | PUB_ACCOUNT | PUB_BACKTEST)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

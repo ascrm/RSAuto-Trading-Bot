@@ -4,10 +4,29 @@ import type { BacktestFormValues } from "@/components/backtest/BacktestParamsSec
 import type { S1RangeMode, S2RangeMode } from "@/components/backtest/strategyMeta";
 import type { BacktestConfig, BacktestResult } from "@/types/backtest";
 
+export type BacktestRightTab = "ai" | "history" | "presets";
+
+export const DEFAULT_UNLOCKED_S1_KEYS = [
+  "dc_entry_period",
+  "adx_threshold",
+  "init_sl_atr_mult",
+  "trailing_atr_mult",
+];
+
+export const DEFAULT_UNLOCKED_S2_KEYS = [
+  "s2a_oi_15m_min_pct",
+  "s2a_taker_ratio_min",
+  "s2a_sl_atr_mult",
+  "s2a_trailing_callback_pct",
+  "s2b_change_24h_min_pct",
+  "s2b_sl_atr_mult",
+];
+
 export interface PendingBacktestApply {
   nonce: number;
   config: Partial<BacktestConfig>;
   s1RangeMode: S1RangeMode;
+  s2RangeMode?: S2RangeMode;
   startDate: string;
   endDate: string;
   autoRun: boolean;
@@ -23,6 +42,11 @@ interface BacktestViewState {
   advancedOpen: boolean;
   strategyParamsOpen: boolean;
   panelCollapsed: boolean;
+  rightPanelOpen: boolean;
+  rightPanelTab: BacktestRightTab;
+  unlockedS1Params: string[];
+  unlockedS2Params: string[];
+  aiFocusNonce: number;
   s1RangeMode: S1RangeMode;
   s2RangeMode: S2RangeMode;
   startDate: string;
@@ -35,6 +59,11 @@ interface BacktestViewState {
   setAdvancedOpen: (open: boolean) => void;
   setStrategyParamsOpen: (open: boolean) => void;
   setPanelCollapsed: (collapsed: boolean) => void;
+  setRightPanelOpen: (open: boolean) => void;
+  setRightPanelTab: (tab: BacktestRightTab) => void;
+  toggleParamUnlock: (strategy: "s1" | "s2", key: string) => void;
+  setUnlockedParams: (strategy: "s1" | "s2", keys: string[]) => void;
+  requestAiFocus: () => void;
   setRangeDraft: (patch: {
     s1RangeMode?: S1RangeMode;
     s2RangeMode?: S2RangeMode;
@@ -55,8 +84,13 @@ export const useBacktestStore = create<BacktestViewState>()(
       lastConfig: null,
       formDraft: null,
       advancedOpen: false,
-      strategyParamsOpen: false,
+      strategyParamsOpen: true,
       panelCollapsed: false,
+      rightPanelOpen: true,
+      rightPanelTab: "ai",
+      unlockedS1Params: DEFAULT_UNLOCKED_S1_KEYS,
+      unlockedS2Params: DEFAULT_UNLOCKED_S2_KEYS,
+      aiFocusNonce: 0,
       s1RangeMode: "30d",
       s2RangeMode: "7",
       startDate: "",
@@ -70,6 +104,24 @@ export const useBacktestStore = create<BacktestViewState>()(
       setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
       setStrategyParamsOpen: (strategyParamsOpen) => set({ strategyParamsOpen }),
       setPanelCollapsed: (panelCollapsed) => set({ panelCollapsed }),
+      setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
+      setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
+      toggleParamUnlock: (strategy, key) =>
+        set((state) => {
+          const field = strategy === "s2" ? "unlockedS2Params" : "unlockedS1Params";
+          const cur = state[field];
+          const next = cur.includes(key)
+            ? cur.filter((k) => k !== key)
+            : [...cur, key];
+          return { [field]: next } as Partial<BacktestViewState>;
+        }),
+      setUnlockedParams: (strategy, keys) =>
+        set(() =>
+          strategy === "s2"
+            ? { unlockedS2Params: [...keys] }
+            : { unlockedS1Params: [...keys] }
+        ),
+      requestAiFocus: () => set({ aiFocusNonce: Date.now() }),
       setRangeDraft: (patch) => set((state) => ({ ...state, ...patch })),
       queueApplyAndRun: (payload) =>
         set({
@@ -87,6 +139,10 @@ export const useBacktestStore = create<BacktestViewState>()(
         advancedOpen: state.advancedOpen,
         strategyParamsOpen: state.strategyParamsOpen,
         panelCollapsed: state.panelCollapsed,
+        rightPanelOpen: state.rightPanelOpen,
+        rightPanelTab: state.rightPanelTab,
+        unlockedS1Params: state.unlockedS1Params,
+        unlockedS2Params: state.unlockedS2Params,
         s1RangeMode: state.s1RangeMode,
         s2RangeMode: state.s2RangeMode,
         startDate: state.startDate,

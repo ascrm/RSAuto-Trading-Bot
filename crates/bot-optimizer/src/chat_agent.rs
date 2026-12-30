@@ -1,50 +1,185 @@
-use crate::portfolio_sim::build_wfa_folds;
 use crate::profiles::StrategyProfileStore;
 use crate::read_tools::read_strategy_impl;
-use crate::search::{
-    apply_s1_fixed_override, apply_search_space_override, apply_session_risk_override,
-    build_initial_s1_space, build_optimizer_capabilities, effective_risk_json,
-    locked_risk_invariants_json, promotion_gate_rules_json, session_override_specs_json,
-    space_to_json,
+use crate::search::{parse_s1_params_flexible, parse_s2_params_flexible};
+use bot_core::{
+    simulate_s1_backtest, simulate_s2_backtest, FundingPoint, OiPoint, RatioPoint, S1Params,
+    S2Params,
 };
-use crate::vault::{compute_holdout_overlap, SplitSpec};
-use bot_core::S1Params;
 use bot_domain::config::{
-    timeframe_ms, to_binance_symbol, BotConfig, EnvSettings, DEFAULT_S1_POOL,
+    normalize_market, timeframe_ms, to_binance_symbol, BotConfig, EnvSettings, DEFAULT_S1_POOL,
 };
-use bot_domain::dto::{S1FixedParamsOverrideDto, SessionRiskOverrideDto};
+use bot_domain::dto::KLineBar;
 use bot_domain::error::{BotError, BotResult};
 use bot_domain::redact_text;
-use bot_storage::{now_ms, SqliteRepository};
+use bot_exchange::BinanceRestClient;
+use bot_storage::{now_ms, MarketDataStore, SqliteRepository};
 use chrono::Utc;
 use futures_util::StreamExt;
+use rayon::prelude::*;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
-pub const MAX_CONTEXT_BYTES: usize = 1024;
+pub const MAX_CONTEXT_BYTES: usize = 6144;
 const ALLOWED_CTX_KEYS: &[&str] = &[
     "route",
     "sessionId",
     "activeSessionId",
     "symbol",
     "linkedSessionIds",
+    "workbench",
 ];
 
-const CHAT_SYSTEM_PROMPT: &str = r#"你是严谨的 Binance USDⓈ-M 永续合约量化审计助手（服务于 500~1500 USDT 实盘账户，硬风控红线：20% 最大回撤、3x 逐仓、单笔 ≤2% 风险）。
-铁律：
-1. 必须先调用只读工具核实数据，严禁编造任何指标、收益率或 trade_id。
-2. 严格只读与 Human-in-the-Loop：不能下单、不能修改风控、不能解封 SEALED 盲测、不能自动启动优化任务；需要建议新跑优化时只能调用 `propose_optimizer_run` 生成待确认提案卡片。
-3. 能力边界：优化器仅支持 `s1_donchian`（1h/4h），不受 S2 开关影响；`enableShort=false` 为纯多头；手续费/滑点下限为 0.0005 / 0.0005；采用共享保证金池、NEXT_BAR_OPEN、ADX14 优先排序、210 根预热与确定性种子。
-4. 防过拟合 6 点审计清单：IS/OOS 衰减、≥75% 高原正期望率（同时拆解 `neighborProfitableRatio` 与 `neighborDdPassRatio`）、2x 滑点与剔除极值暴利单、活跃币种覆盖与单币贡献、OOS 样本量与分周期 t（1h≥1.50 / 4h≥1.25）、双熔断对比（`crossFoldHalt` vs `perFoldIndependent`）。
-5. 源码解读原则：“代码解释机制，数据决定结论”。
-6. 会话级实验覆写原则：除 4 维自动搜索区间外，`propose_optimizer_run` 还支持安全的会话级覆写 `riskOverride`（`riskPerTradePct`: 0.25~2.0，`maxConcurrentPositions`: 1~3）与 `fixedParamsOverride`（`dc_exit_period`: 0 或 6~30，`max_stretch_atr`: 2.0~8.0，`breakeven_r`: 0 或 0.5~3.0，`vol_multiplier`: 0.0~2.5），不会修改全局设置或放松硬红线/门禁/盲测。面向非专业用户时，每次提案尽量只改 1~2 项并用通俗中文说明原因与预期效果。"#;
+const CHAT_SYSTEM_PROMPT: &str = r#"你是交易员的实战量化调参助手，服务于「回测调优」工作台。
+你的唯一目标是：看懂用户当前页面的回测参数与盈亏情况，只针对用户**已解锁（允许 AI 改）**的参数做真实回测对比，然后用**最直白的大白话中文**给出清晰的赚钱优化方案。
 
-/// Whitelist & cap context JSON to <= 1024 UTF-8 bytes (P1-06 prompt injection guard).
+严格要求：
+1. **禁用术语与英文参数名**：回复给用户的正文中，严禁出现英文参数字段名（如 dc_entry_period、adx_threshold、init_sl_atr_mult 等），也严禁堆砌学术词（如 WFA、t检验、Sortino、Calmar、参数高原、盲测锁箱、OOS、IS、PF、Expectancy）。统一使用中文大白话，例如「突破周期」「趋势强弱门槛」「初始止损」「追踪止盈」「盈亏比」「最大回撤」「胜率」「净赚/净亏」。
+2. **固定三段式结构**（每次调参建议必须严格按这三段输出，简洁直给，不写废话）：
+   ### 结论
+   一句话说清楚：有没有优化空间、收益和回撤能从多少变成多少（或为什么建议先不动）。
+   ### 改动方案
+   用简洁的中文列表或小表格列出准备调整的中文参数名「旧值 → 新值」，以及实测对比数据（收益率 / 最大回撤 / 胜率 / 盈亏比 / 交易笔数）。
+   ### 为什么这样改
+   结合亏损最惨的几笔单子或行情节奏，用 2~3 句大白话讲清楚原因。如果发现真正的问题出在某个**已锁定**的参数上，在这里顺口提醒用户「左侧 XX 目前是锁住的，如果你愿意解锁我可以再帮你试」。
+3. **严守参数锁**：工作台上下文 `workbench.unlockedParams` 列出了用户允许你改的参数。调用 `run_backtest_batch` 或 `propose_param_action` 时**只传已解锁的参数**（后端也会强制拦截任何未解锁的修改）。
+4. **实测为准，禁止编造**：必须先调用工具跑真实回测拿到数据再回答。得出更优方案后，**务必调用 `propose_param_action`** 生成交互方案卡片（卡片自带「主图预览」和「启用到模拟盘」按钮）。如果用户想看其他币种表现，调用 `run_multi_symbol_check`。
+5. **风险提示克制**：仅在交易笔数太少（<15笔）、最大回撤过大（>25%）或手续费滑点吃掉太多利润时用一句白话提醒即可，不要说教。
+6. **严禁越权**：所有启用到模拟盘或实盘的操作都必须由用户点击卡片按钮确认。"#;
+
+fn camel_to_snake_key(raw: &str) -> String {
+    match raw {
+        "minQuoteVolume24h" => return "min_quote_volume_24h".to_string(),
+        "s2aOi15mMinPct" => return "s2a_oi_15m_min_pct".to_string(),
+        "s2aOi1hMinPct" => return "s2a_oi_1h_min_pct".to_string(),
+        "s2bChange24hMinPct" => return "s2b_change_24h_min_pct".to_string(),
+        _ => {}
+    }
+    let mut out = String::with_capacity(raw.len() + 4);
+    for (i, ch) in raw.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn sanitize_number_map(val: &Value, max_keys: usize) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let Some(obj) = val.as_object() else {
+        return out;
+    };
+    for (k, v) in obj.iter().take(max_keys) {
+        let key: String = k.trim().chars().take(48).collect();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(b) = v.as_bool() {
+            out.insert(key, json!(b));
+        } else if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
+            out.insert(key, json!((n * 10000.0).round() / 10000.0));
+        }
+    }
+    out
+}
+
+fn sanitize_workbench(raw: &Value) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut wb = serde_json::Map::new();
+    for key in ["strategy", "symbol", "market", "timeframe"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            let trimmed: String = s.trim().chars().take(32).collect();
+            if !trimmed.is_empty() {
+                wb.insert(key.to_string(), json!(trimmed));
+            }
+        }
+    }
+    if let Some(d) = obj.get("days").and_then(Value::as_u64) {
+        wb.insert("days".to_string(), json!(d.clamp(1, 365)));
+    }
+    if let Some(u) = obj.get("initialUsdt").and_then(Value::as_f64) {
+        if u.is_finite() {
+            wb.insert("initialUsdt".to_string(), json!(u.clamp(10.0, 1_000_000.0)));
+        }
+    }
+    for key in ["enableShort", "enable2a", "enable2b"] {
+        if let Some(b) = obj.get(key).and_then(Value::as_bool) {
+            wb.insert(key.to_string(), json!(b));
+        }
+    }
+    if let Some(rp) = obj.get("riskParams") {
+        let m = sanitize_number_map(rp, 16);
+        if !m.is_empty() {
+            wb.insert("riskParams".to_string(), Value::Object(m));
+        }
+    }
+    if let Some(cp) = obj.get("currentParams") {
+        let m = sanitize_number_map(cp, 48);
+        if !m.is_empty() {
+            wb.insert("currentParams".to_string(), Value::Object(m));
+        }
+    }
+    if let Some(arr) = obj.get("unlockedParams").and_then(Value::as_array) {
+        let keys: Vec<String> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| camel_to_snake_key(s.trim()))
+            .filter(|s| !s.is_empty() && s.len() <= 48)
+            .take(40)
+            .collect();
+        wb.insert("unlockedParams".to_string(), json!(keys));
+    }
+    if let Some(lr) = obj.get("latestResult").and_then(Value::as_object) {
+        let mut lr_clean = serde_json::Map::new();
+        for (k, v) in lr {
+            if k == "worstLosses" {
+                if let Some(arr) = v.as_array() {
+                    let losses: Vec<Value> = arr
+                        .iter()
+                        .take(5)
+                        .filter_map(|item| {
+                            let io = item.as_object()?;
+                            Some(json!({
+                                "time": io.get("time").and_then(Value::as_str).unwrap_or("").chars().take(32).collect::<String>(),
+                                "side": io.get("side").and_then(Value::as_str).unwrap_or("").chars().take(16).collect::<String>(),
+                                "pnl": io.get("pnl").and_then(Value::as_f64).unwrap_or(0.0),
+                                "reason": io.get("reason").and_then(Value::as_str).unwrap_or("").chars().take(48).collect::<String>(),
+                            }))
+                        })
+                        .collect();
+                    if !losses.is_empty() {
+                        lr_clean.insert("worstLosses".to_string(), json!(losses));
+                    }
+                }
+            } else if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
+                lr_clean.insert(
+                    k.trim().chars().take(32).collect(),
+                    json!((n * 100.0).round() / 100.0),
+                );
+            }
+        }
+        if !lr_clean.is_empty() {
+            wb.insert("latestResult".to_string(), Value::Object(lr_clean));
+        }
+    }
+    if wb.is_empty() {
+        None
+    } else {
+        Some(Value::Object(wb))
+    }
+}
+
+/// Whitelist & cap context JSON to <= MAX_CONTEXT_BYTES UTF-8 bytes.
 pub fn sanitize_chat_context(raw: &Value) -> Value {
     let Some(obj) = raw.as_object() else {
         return json!({});
@@ -54,7 +189,11 @@ pub fn sanitize_chat_context(raw: &Value) -> Value {
         let Some(val) = obj.get(key) else {
             continue;
         };
-        if key == "linkedSessionIds" {
+        if key == "workbench" {
+            if let Some(wb) = sanitize_workbench(val) {
+                clean.insert(key.to_string(), wb);
+            }
+        } else if key == "linkedSessionIds" {
             if let Some(arr) = val.as_array() {
                 let ids: Vec<String> = arr
                     .iter()
@@ -78,16 +217,35 @@ pub fn sanitize_chat_context(raw: &Value) -> Value {
     if serde_json::to_vec(&out).map(|b| b.len()).unwrap_or(0) <= MAX_CONTEXT_BYTES {
         return out;
     }
+    if let Some(lr) = clean
+        .get_mut("workbench")
+        .and_then(Value::as_object_mut)
+        .and_then(|w| w.get_mut("latestResult"))
+        .and_then(Value::as_object_mut)
+    {
+        lr.remove("worstLosses");
+    }
+    let trimmed_out = Value::Object(clean.clone());
+    if serde_json::to_vec(&trimmed_out).map(|b| b.len()).unwrap_or(0) <= MAX_CONTEXT_BYTES {
+        return trimmed_out;
+    }
     clean.remove("linkedSessionIds");
-    let reduced = Value::Object(clean);
+    let reduced = Value::Object(clean.clone());
     if serde_json::to_vec(&reduced).map(|b| b.len()).unwrap_or(0) <= MAX_CONTEXT_BYTES {
-        reduced
+        return reduced;
+    }
+    if let Some(wb) = clean.get_mut("workbench").and_then(Value::as_object_mut) {
+        wb.remove("latestResult");
+    }
+    let minimal = Value::Object(clean);
+    if serde_json::to_vec(&minimal).map(|b| b.len()).unwrap_or(0) <= MAX_CONTEXT_BYTES {
+        minimal
     } else {
         json!({})
     }
 }
 
-/// Stateful incremental UTF-8 byte-stream decoder so split multi-byte CJK chars never corrupt (P1-06).
+/// Stateful incremental UTF-8 byte-stream decoder so split multi-byte CJK chars never corrupt.
 #[derive(Default)]
 pub struct IncrementalUtf8Decoder {
     pending: Vec<u8>,
@@ -106,11 +264,9 @@ impl IncrementalUtf8Decoder {
                 let valid_up_to = e.valid_up_to();
                 let valid = String::from_utf8_lossy(&self.pending[..valid_up_to]).into_owned();
                 if e.error_len().is_some() {
-                    // Truly invalid byte sequence; drop up to error_len
                     let skip = valid_up_to + e.error_len().unwrap_or(1);
                     self.pending.drain(..skip.min(self.pending.len()));
                 } else {
-                    // Incomplete trailing multi-byte char; retain for next chunk
                     self.pending.drain(..valid_up_to);
                 }
                 valid
@@ -130,15 +286,120 @@ impl IncrementalUtf8Decoder {
 }
 
 pub fn chat_tool_schemas() -> Value {
-    json!([
-        {"type": "function", "function": {"name": "get_system_config_and_params", "description": "查看当前系统配置、锁定风控红线、S1可调范围与激活参数包", "parameters": {"type": "object", "properties": {}}}},
-        {"type": "function", "function": {"name": "list_optimizer_sessions", "description": "列出最近的优化会话摘要", "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}}},
-        {"type": "function", "function": {"name": "get_optimizer_session_audit", "description": "读取优化会话轻量化审计摘要（未解封盲测不返回指标）", "parameters": {"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]}}},
-        {"type": "function", "function": {"name": "get_session_worst_trades", "description": "查询会话最差成交明细", "parameters": {"type": "object", "properties": {"session_id": {"type": "string"}, "trial_id": {"type": "string"}, "limit": {"type": "integer"}, "regime": {"type": "string"}, "symbol": {"type": "string"}, "mode": {"type": "string"}}, "required": ["session_id"]}}},
-        {"type": "function", "function": {"name": "get_profiles_and_drift_status", "description": "查看策略参数包签名完整性与L0-L3实盘漂移监控状态", "parameters": {"type": "object", "properties": {}}}},
-        {"type": "function", "function": {"name": "list_recent_backtests", "description": "查看最近单币回测记录", "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}}},
-        {"type": "function", "function": {"name": "get_strategy_implementation", "description": "读取编译期嵌入的白名单策略/风控源码区段", "parameters": {"type": "object", "properties": {"section": {"type": "string"}}, "required": ["section"]}}},
-        {"type": "function", "function": {"name": "propose_optimizer_run", "description": "校验参数并生成待用户确认的优化运行提案卡片（不会自动启动）", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "rationale": {"type": "string"}, "timeframe": {"type": "string"}, "symbols": {"type": "array", "items": {"type": "string"}}, "lookbackMonths": {"type": "integer"}, "maxRounds": {"type": "integer"}, "trialsPerRound": {"type": "integer"}, "isDays": {"type": "integer"}, "oosDays": {"type": "integer"}, "embargoDays": {"type": "integer"}, "minOosTrades": {"type": "integer"}, "enableShort": {"type": "boolean"}, "initialUsdt": {"type": "number"}, "searchSpaceOverride": {"type": "object"}, "riskOverride": {"type": "object", "description": "会话级仓位与风控档位覆写（仅本次实验，不改全局设置）", "properties": {"riskPerTradePct": {"type": "number", "description": "单笔风险比例 0.25~2.0"}, "maxConcurrentPositions": {"type": "integer", "description": "最大同时持仓数 1~3"}}}, "fixedParamsOverride": {"type": "object", "description": "会话级 S1 行为参数覆写（不进 4 维自动搜索）", "properties": {"dc_exit_period": {"type": "integer", "description": "反向通道平仓周期，0 关闭或 6~30"}, "max_stretch_atr": {"type": "number", "description": "防追高乖离上限 2.0~8.0"}, "breakeven_r": {"type": "number", "description": "保本止损触发倍数，0 关闭或 0.5~3.0"}, "vol_multiplier": {"type": "number", "description": "突破放量门槛 0.0~2.5"}}}}}}}
+    let bt_risk_props = json!({
+        "riskPerTradePct": {"type": "number"},
+        "leverage": {"type": "integer"},
+        "maxDrawdownPct": {"type": "number"},
+        "enableDrawdownGuard": {"type": "boolean"}
+    });
+    let bt_variants = json!({
+        "type": "array",
+        "description": "1~6 组参数方案，每项包含中文 label 与仅含已解锁参数的 params",
+        "items": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "params": {"type": "object"}
+            },
+            "required": ["label", "params"]
+        }
+    });
+    let bt_props = json!({
+        "strategy": {"type": "string", "enum": ["s1_donchian", "s2_oi_funding"]},
+        "symbol": {"type": "string", "description": "如 ETHUSDT / SOLUSDT，不填则默认当前工作台币种"},
+        "market": {"type": "string", "enum": ["futures", "spot"]},
+        "timeframe": {"type": "string", "description": "不填则默认当前工作台周期"},
+        "days": {"type": "integer", "description": "不填则默认当前工作台天数"},
+        "initialUsdt": {"type": "number"},
+        "enableShort": {"type": "boolean"},
+        "enable2a": {"type": "boolean"},
+        "enable2b": {"type": "boolean"},
+        "riskOverrides": {"type": "object", "properties": bt_risk_props},
+        "variants": bt_variants
+    });
+
+    let multi_props = json!({
+        "strategy": {"type": "string", "enum": ["s1_donchian", "s2_oi_funding"]},
+        "symbols": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "要验算的 1~12 个币种，如 [\"BTCUSDT\", \"ETHUSDT\", \"SOLUSDT\"]"
+        },
+        "market": {"type": "string", "enum": ["futures", "spot"]},
+        "timeframe": {"type": "string"},
+        "days": {"type": "integer"},
+        "initialUsdt": {"type": "number"},
+        "enableShort": {"type": "boolean"},
+        "enable2a": {"type": "boolean"},
+        "enable2b": {"type": "boolean"},
+        "params": {"type": "object", "description": "待验算的参数（会合并到当前工作台参数上，且拦截已锁定参数）"}
+    });
+
+    let action_props = json!({
+        "title": {"type": "string", "description": "简短中文方案名，如「放宽止损提升顺势收益」"},
+        "rationale": {"type": "string", "description": "1~2 句大白话理由，不含英文参数名或学术术语"},
+        "strategy": {"type": "string", "enum": ["s1_donchian", "s2_oi_funding"]},
+        "symbol": {"type": "string"},
+        "market": {"type": "string", "enum": ["futures", "spot"]},
+        "timeframe": {"type": "string"},
+        "days": {"type": "integer"},
+        "enableShort": {"type": "boolean"},
+        "enable2a": {"type": "boolean"},
+        "enable2b": {"type": "boolean"},
+        "params": {"type": "object", "description": "仅修改已解锁的参数"},
+        "riskOverrides": {"type": "object"},
+        "metrics": {"type": "object", "description": "该方案实测回测指标快照"}
+    });
+
+    Value::Array(vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "get_system_config_and_params",
+                "description": "查看当前账户风控配置、已启用策略及当前模拟/实盘正在运行的参数",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "run_backtest_batch",
+                "description": "并行运行 1~6 组单币回测对比（自动基于当前工作台参数叠加修改，并强制拦截已锁定参数），返回盈亏、回撤、胜率、盈亏比及亏损最惨的 3 笔单子",
+                "parameters": {"type": "object", "properties": bt_props, "required": ["variants"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "run_multi_symbol_check",
+                "description": "用指定参数快速并行验算多个币种，查看整体盈利币种数、平均收益、平均回撤和各币种对比表",
+                "parameters": {"type": "object", "properties": multi_props}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "propose_param_action",
+                "description": "生成交互式调参方案卡片，供用户在当前页面一键「主图预览」或「启用到模拟盘」（不会自动生效）",
+                "parameters": {"type": "object", "properties": action_props, "required": ["title", "params"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_recent_backtests",
+                "description": "查看最近的历史单币回测记录",
+                "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "get_strategy_implementation",
+                "description": "读取策略核心规则源码说明，用于核对策略执行细节",
+                "parameters": {"type": "object", "properties": {"section": {"type": "string"}}, "required": ["section"]}
+            }
+        }),
     ])
 }
 
@@ -151,50 +412,296 @@ pub struct SseEvent {
 #[derive(Clone)]
 pub struct QuantChatAgent {
     repo: SqliteRepository,
+    store: MarketDataStore,
     profiles: Arc<StrategyProfileStore>,
     env: Arc<RwLock<EnvSettings>>,
     config: Arc<RwLock<BotConfig>>,
+    rest: Arc<RwLock<Arc<BinanceRestClient>>>,
+    pool: Arc<rayon::ThreadPool>,
     drift_snapshot: Arc<RwLock<Option<Value>>>,
 }
 
 impl QuantChatAgent {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         repo: SqliteRepository,
+        store: MarketDataStore,
         profiles: Arc<StrategyProfileStore>,
         env: Arc<RwLock<EnvSettings>>,
         config: Arc<RwLock<BotConfig>>,
+        rest: Arc<RwLock<Arc<BinanceRestClient>>>,
+        pool: Arc<rayon::ThreadPool>,
         drift_snapshot: Arc<RwLock<Option<Value>>>,
     ) -> Self {
         Self {
             repo,
+            store,
             profiles,
             env,
             config,
+            rest,
+            pool,
             drift_snapshot,
         }
     }
 
-    async fn exec_tool(&self, name: &str, args: &Value) -> (String, Option<Value>) {
-        let mut proposal = None;
+    fn resolve_workbench_lock_set(
+        &self,
+        workbench: Option<&Value>,
+        target_strategy: &str,
+    ) -> Option<HashSet<String>> {
+        let wb = workbench?.as_object()?;
+        let wb_strat = wb.get("strategy").and_then(Value::as_str).unwrap_or("");
+        if !wb_strat.is_empty() && wb_strat != target_strategy {
+            return None;
+        }
+        let arr = wb.get("unlockedParams")?.as_array()?;
+        Some(
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(camel_to_snake_key)
+                .collect(),
+        )
+    }
+
+    fn filter_locked_params(
+        &self,
+        raw: &Value,
+        unlocked_opt: Option<&HashSet<String>>,
+    ) -> (Value, Vec<String>) {
+        let Some(obj) = raw.as_object() else {
+            return (json!({}), Vec::new());
+        };
+        let Some(unlocked) = unlocked_opt else {
+            return (raw.clone(), Vec::new());
+        };
+        let mut kept = serde_json::Map::new();
+        let mut ignored = Vec::new();
+        for (k, v) in obj {
+            let snake = camel_to_snake_key(k);
+            if unlocked.contains(&snake) {
+                kept.insert(snake, v.clone());
+            } else {
+                let lbl = param_label_cn(&snake).to_string();
+                if !ignored.contains(&lbl) {
+                    ignored.push(lbl);
+                }
+            }
+        }
+        (Value::Object(kept), ignored)
+    }
+
+    async fn resolve_base_params(
+        &self,
+        is_s2: bool,
+        cfg: &BotConfig,
+        workbench: Option<&Value>,
+    ) -> (S1Params, S2Params) {
+        let wb_strat = workbench
+            .and_then(|w| w.get("strategy"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let wb_cp = workbench.and_then(|w| w.get("currentParams"));
+
+        let active_s1 = if let Some(pid) = cfg
+            .active_s1_profile_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            self.profiles
+                .load_and_verify(pid)
+                .await
+                .ok()
+                .and_then(|p| serde_json::from_value::<S1Params>(p["params"].clone()).ok())
+                .unwrap_or_default()
+        } else {
+            S1Params::default()
+        };
+        let active_s2 = if let Some(pid) = cfg
+            .active_s2_profile_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            self.profiles
+                .load_and_verify(pid)
+                .await
+                .ok()
+                .and_then(|p| serde_json::from_value::<S2Params>(p["params"].clone()).ok())
+                .unwrap_or_default()
+        } else {
+            S2Params::default()
+        };
+
+        let base_s1 = if !is_s2 && wb_strat == "s1_donchian" {
+            wb_cp
+                .map(|v| parse_s1_params_flexible(&active_s1, v))
+                .unwrap_or(active_s1)
+        } else {
+            active_s1
+        };
+        let base_s2 = if is_s2 && wb_strat == "s2_oi_funding" {
+            wb_cp
+                .map(|v| parse_s2_params_flexible(&active_s2, v))
+                .unwrap_or(active_s2)
+        } else {
+            active_s2
+        };
+        (base_s1, base_s2)
+    }
+
+    async fn load_symbol_dataset(
+        &self,
+        symbol: &str,
+        market: &str,
+        timeframe: &str,
+        step_ms: i64,
+        load_start: i64,
+        end_ms: i64,
+        days: i64,
+        is_s2: bool,
+    ) -> Result<(Vec<KLineBar>, Vec<OiPoint>, Vec<RatioPoint>, Vec<FundingPoint>), String> {
+        let store_k = self.store.clone();
+        let sym_k = symbol.to_string();
+        let tf_k = timeframe.to_string();
+        let mkt_k = market.to_string();
+        let mut candles: Vec<KLineBar> = tokio::task::spawn_blocking(move || {
+            store_k.load_klines(&sym_k, &tf_k, load_start, end_ms, &mkt_k)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+
+        let expected_bars = ((end_ms - load_start) / step_ms).max(1) as usize;
+        if candles.len() < (expected_bars * 6 / 10).min(1500).max(220) {
+            let rest = self.rest.read().await.clone();
+            let mut cursor = load_start;
+            let mut fetched = Vec::new();
+            for _ in 0..4 {
+                if cursor >= end_ms {
+                    break;
+                }
+                let Ok(bars) = rest
+                    .fetch_klines(symbol, timeframe, 1500, market, Some(cursor), Some(end_ms))
+                    .await
+                else {
+                    break;
+                };
+                if bars.is_empty() {
+                    break;
+                }
+                let count = bars.len();
+                let last_ts = bars.iter().map(|b| b.ts).max().unwrap_or(cursor);
+                fetched.extend(bars);
+                let next = last_ts.saturating_add(step_ms);
+                if count < 1500 || next <= cursor {
+                    break;
+                }
+                cursor = next;
+            }
+            if !fetched.is_empty() {
+                let store_w = self.store.clone();
+                let sym_w = symbol.to_string();
+                let tf_w = timeframe.to_string();
+                let mkt_w = market.to_string();
+                let _ = tokio::task::spawn_blocking(move || {
+                    store_w.write_klines(&sym_w, &tf_w, &mkt_w, &fetched)
+                })
+                .await;
+                let store_r = self.store.clone();
+                let sym_r = symbol.to_string();
+                let tf_r = timeframe.to_string();
+                let mkt_r = market.to_string();
+                candles = tokio::task::spawn_blocking(move || {
+                    store_r.load_klines(&sym_r, &tf_r, load_start, end_ms, &mkt_r)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            }
+        }
+        if candles.len() < 80 {
+            return Err(format!(
+                "{symbol} {timeframe} 可用 K 线不足（当前 {} 根），请检查网络或代理",
+                candles.len()
+            ));
+        }
+
+        let store_d = self.store.clone();
+        let sym_d = symbol.to_string();
+        let (mut oi_raw, mut ratio_raw, fund_raw) = tokio::task::spawn_blocking(move || {
+            store_d.load_derivatives(&sym_d, load_start, end_ms)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+
+        if is_s2 && (oi_raw.len() < 20 || ratio_raw.len() < 20) {
+            let proxy = self.env.read().await.effective_proxy();
+            let _ = self
+                .store
+                .sync_binance_vision_metrics(
+                    symbol,
+                    load_start,
+                    end_ms,
+                    proxy.as_deref(),
+                    days.clamp(7, 90),
+                )
+                .await;
+            let store_d2 = self.store.clone();
+            let sym_d2 = symbol.to_string();
+            if let Ok(Ok((oi2, rat2, _))) = tokio::task::spawn_blocking(move || {
+                store_d2.load_derivatives(&sym_d2, load_start, end_ms)
+            })
+            .await
+            {
+                oi_raw = oi2;
+                ratio_raw = rat2;
+            }
+        }
+
+        let funding = fund_raw
+            .into_iter()
+            .map(|r| FundingPoint {
+                ts: r.ts,
+                rate: r.rate,
+            })
+            .collect();
+        let oi = oi_raw
+            .into_iter()
+            .map(|r| OiPoint {
+                ts: r.ts,
+                value: r.value,
+            })
+            .collect();
+        let ratio = ratio_raw
+            .into_iter()
+            .map(|r| RatioPoint {
+                ts: r.ts,
+                ratio: r.ratio,
+            })
+            .collect();
+
+        Ok((candles, oi, ratio, funding))
+    }
+
+    async fn exec_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        workbench: Option<&Value>,
+    ) -> (String, Option<Value>, Option<Value>) {
+        let mut param_action = None;
         let out = match name {
             "get_system_config_and_params" => {
                 let cfg = self.config.read().await.clone();
-                let active_id = cfg.active_s1_profile_id.clone().unwrap_or_default();
-                let active_s1_params = if !active_id.is_empty() {
-                    self.profiles
-                        .load_and_verify(&active_id)
-                        .await
-                        .ok()
-                        .and_then(|p| p.get("params").cloned())
-                        .unwrap_or_else(|| json!(S1Params::default()))
-                } else {
-                    json!(S1Params::default())
-                };
+                let (base_s1, base_s2) = self.resolve_base_params(false, &cfg, None).await;
+                let drift = self.drift_snapshot.read().await.clone();
                 json!({
                     "mode": cfg.mode,
                     "enableS1": cfg.enable_s1_donchian,
+                    "enableS2a": cfg.enable_s2a_squeeze_long,
+                    "enableS2b": cfg.enable_s2b_exhaustion_short,
                     "s1EnableShort": cfg.s1_enable_short,
-                    "lockedRiskInvariants": locked_risk_invariants_json(),
                     "runtimeRiskConfig": {
                         "leverage": cfg.leverage,
                         "riskPerTradePct": cfg.risk_per_trade_pct,
@@ -205,102 +712,29 @@ impl QuantChatAgent {
                         "feeRate": cfg.fee_rate,
                         "slippageRate": cfg.slippage_rate,
                     },
-                    "effectiveRisk": effective_risk_json(&cfg),
-                    "activeS1Params": active_s1_params,
-                    "defaultS1Params": S1Params::default(),
-                    "tunableParamSpecs": space_to_json(&build_initial_s1_space()),
-                    "sessionOverrideSpecs": session_override_specs_json(),
-                    "promotionGateRules": promotion_gate_rules_json(),
-                    "capabilities": build_optimizer_capabilities(1.50),
                     "activeS1ProfileId": cfg.active_s1_profile_id,
+                    "activeS1Params": base_s1,
+                    "activeS2ProfileId": cfg.active_s2_profile_id,
+                    "activeS2Params": base_s2,
+                    "drift": drift,
                     "defaultPool": DEFAULT_S1_POOL,
                 })
             }
-            "list_optimizer_sessions" => {
-                let lim = args["limit"].as_i64().unwrap_or(10).clamp(1, 20);
-                let list = self.repo.list_opt_sessions(lim).await.unwrap_or_default();
-                json!({"sessions": list})
-            }
-            "get_optimizer_session_audit" => {
-                let sid = args["session_id"].as_str().unwrap_or("");
-                match self.repo.get_opt_session(sid).await.ok().flatten() {
-                    Some(sess) => {
-                        let rounds = self.repo.list_opt_rounds(sid).await.unwrap_or_default();
-                        let best_tid = sess["bestTrialId"].as_str().unwrap_or("");
-                        let mut best_trial = if !best_tid.is_empty() {
-                            self.repo.get_opt_trial(best_tid).await.ok().flatten()
-                        } else {
-                            None
-                        };
-                        // Strip heavy arrays to keep context light (P1-06)
-                        if let Some(bt) = best_trial.as_mut() {
-                            if let Some(nb) = bt["neighborhood"].as_object_mut() {
-                                nb.remove("points");
-                            }
-                            bt["equityCurve"] = json!([]);
-                        }
-                        let fp = sess["datasetFingerprint"].as_str().unwrap_or("");
-                        let mut holdout = self.repo.get_holdout_audit(fp).await.ok().flatten();
-                        if let Some(h) = holdout.as_mut() {
-                            if h["status"].as_str() != Some("CONSUMED") {
-                                h["holdoutMetrics"] = json!({});
-                                h["holdoutStress"] = json!({});
-                                h["holdoutEquity"] = json!([]);
-                            }
-                        }
-                        json!({
-                            "session": sess,
-                            "rounds": rounds,
-                            "bestTrial": best_trial,
-                            "holdoutAudit": holdout,
-                        })
-                    }
-                    None => json!({"error": "SESSION_NOT_FOUND"}),
+            "run_backtest_batch" => match self.exec_backtest_batch(args, workbench).await {
+                Ok(v) => v,
+                Err(msg) => json!({"ok": false, "error": msg}),
+            },
+            "run_multi_symbol_check" => match self.exec_multi_symbol_check(args, workbench).await {
+                Ok(v) => v,
+                Err(msg) => json!({"ok": false, "error": msg}),
+            },
+            "propose_param_action" => match self.build_param_action_card(args, workbench).await {
+                Ok(card) => {
+                    param_action = Some(card.clone());
+                    json!({"ok": true, "paramAction": card})
                 }
-            }
-            "get_session_worst_trades" => {
-                let sid = args["session_id"].as_str().unwrap_or("");
-                let mode = args["mode"].as_str().unwrap_or("cross_fold_halt");
-                let split = if mode == "per_fold_independent" {
-                    "oos_independent"
-                } else {
-                    "oos"
-                };
-                let lim = args["limit"].as_i64().unwrap_or(10).clamp(1, 20);
-                let tid = args["trial_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
-                let resolved_tid = match tid {
-                    Some(t) => t,
-                    None => self
-                        .repo
-                        .get_opt_session(sid)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|s| s["bestTrialId"].as_str().map(|x| x.to_string()))
-                        .unwrap_or_default(),
-                };
-                let trades = self
-                    .repo
-                    .list_opt_trades_by_pnl(
-                        &resolved_tid,
-                        split,
-                        true,
-                        lim,
-                        args["symbol"].as_str(),
-                        args["regime"].as_str(),
-                    )
-                    .await
-                    .unwrap_or_default();
-                json!({"sessionId": sid, "trialId": resolved_tid, "split": split, "trades": trades})
-            }
-            "get_profiles_and_drift_status" => {
-                let profs = self.profiles.list_profiles().await.unwrap_or_default();
-                let drift = self.drift_snapshot.read().await.clone();
-                json!({"profiles": profs, "drift": drift})
-            }
+                Err(msg) => json!({"ok": false, "error": msg}),
+            },
             "list_recent_backtests" => {
                 let lim = args["limit"].as_i64().unwrap_or(10).clamp(1, 15);
                 let runs = self.repo.list_backtest_runs(lim).await.unwrap_or_default();
@@ -310,255 +744,802 @@ impl QuantChatAgent {
                 let sec = args["section"].as_str().unwrap_or("s1_spec");
                 read_strategy_impl(sec)
             }
-            "propose_optimizer_run" => match self.build_proposal_card(args).await {
-                Ok(card) => {
-                    proposal = Some(card.clone());
-                    json!({"ok": true, "proposal": card})
-                }
-                Err(msg) => json!({"ok": false, "error": msg}),
-            },
             other => json!({"error": format!("UNKNOWN_TOOL:{other}")}),
         };
         let mut s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
-        if s.chars().count() > 12_000 {
-            s = s.chars().take(11_980).collect::<String>() + "...\"(truncated)\"}";
+        if s.chars().count() > 14_000 {
+            s = s.chars().take(13_980).collect::<String>() + "...\"(truncated)\"}";
         }
-        (s, proposal)
+        (s, None, param_action)
     }
 
-    async fn build_proposal_card(&self, args: &Value) -> Result<Value, String> {
-        let tf = args["timeframe"].as_str().unwrap_or("1h");
-        if tf != "1h" && tf != "4h" {
-            return Err("S1 优化器仅支持 1h 或 4h".to_string());
+    async fn exec_backtest_batch(
+        &self,
+        args: &Value,
+        workbench: Option<&Value>,
+    ) -> Result<Value, String> {
+        let wb_str = |k: &str| -> Option<&str> {
+            workbench
+                .and_then(|w| w.get(k))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        let strategy = args["strategy"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("strategy"))
+            .unwrap_or("s1_donchian");
+        let is_s2 = strategy == "s2_oi_funding";
+        if strategy != "s1_donchian" && !is_s2 {
+            return Err("仅支持 s1_donchian 或 s2_oi_funding".to_string());
         }
-        let step_ms = timeframe_ms(tf).unwrap_or(3_600_000);
-        let mut syms: Vec<String> = args["symbols"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(to_binance_symbol)
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                DEFAULT_S1_POOL
-                    .iter()
-                    .take(6)
-                    .map(|s| (*s).to_string())
-                    .collect()
-            });
-        syms.sort();
-        syms.dedup();
-        if syms.len() < 3 {
-            return Err("提案至少需要 3 个合法 USDT 合约交易对".to_string());
+        let symbol = to_binance_symbol(
+            args["symbol"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| wb_str("symbol"))
+                .unwrap_or("ETHUSDT"),
+        );
+        if symbol.len() < 5 || !symbol.ends_with("USDT") {
+            return Err(format!("非法交易对: {symbol}"));
         }
-        let lookback = args["lookbackMonths"].as_u64().unwrap_or(12).clamp(6, 24) as i64;
-        let max_rounds = args["maxRounds"].as_u64().unwrap_or(4).clamp(1, 5);
-        let trials = args["trialsPerRound"].as_u64().unwrap_or(24).clamp(8, 60);
-        let is_days = args["isDays"].as_u64().unwrap_or(90).clamp(30, 180) as u32;
-        let oos_days = args["oosDays"].as_u64().unwrap_or(30).clamp(14, 60) as u32;
-        let embargo = args["embargoDays"].as_u64().unwrap_or(0).clamp(0, 14) as u32;
-        let min_trades = args["minOosTrades"]
-            .as_u64()
-            .unwrap_or(if tf == "4h" { 40 } else { 80 })
-            .clamp(20, 200);
-        let enable_short = args["enableShort"].as_bool().unwrap_or(true);
+        let market = if is_s2 {
+            "futures".to_string()
+        } else {
+            normalize_market(
+                args["market"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| wb_str("market"))
+                    .unwrap_or("futures"),
+            )
+            .to_string()
+        };
+        let timeframe = args["timeframe"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("timeframe"))
+            .unwrap_or(if is_s2 { "15m" } else { "1h" })
+            .to_string();
+        let step_ms =
+            timeframe_ms(&timeframe).ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
+        let wb_days = workbench
+            .and_then(|w| w.get("days"))
+            .and_then(Value::as_u64);
+        let days = if is_s2 {
+            args["days"]
+                .as_u64()
+                .or(wb_days)
+                .unwrap_or(14)
+                .clamp(3, 90) as i64
+        } else {
+            args["days"]
+                .as_u64()
+                .or(wb_days)
+                .unwrap_or(90)
+                .clamp(7, 365) as i64
+        };
         let initial_usdt = args["initialUsdt"]
             .as_f64()
+            .or_else(|| workbench.and_then(|w| w.get("initialUsdt")).and_then(Value::as_f64))
             .unwrap_or(500.0)
-            .clamp(100.0, 100_000.0);
+            .clamp(50.0, 100_000.0);
+        let enable_short = args["enableShort"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enableShort")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2a = args["enable2a"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2a")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2b = args["enable2b"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2b")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let sub_s2 = if enable_2a && enable_2b {
+            "s2_both".to_string()
+        } else if enable_2a {
+            "s2a_squeeze_long".to_string()
+        } else {
+            "s2b_exhaustion_short".to_string()
+        };
 
-        let now = now_ms();
-        let end_ms = (now / step_ms) * step_ms - step_ms;
-        let start_ms = end_ms - lookback * 30 * 86_400_000;
-        let spec = SplitSpec::split("s1_donchian", tf, &syms, start_ms, end_ms, 0.20, 210)
-            .map_err(|e| e.to_string())?;
-        let folds = build_wfa_folds(
-            start_ms,
-            spec.dev_end_ms,
-            is_days,
-            oos_days,
-            oos_days,
-            embargo,
-            0,
-        );
-        if folds.len() < 2 {
-            return Err("WFA 折数不足 2 折，请调整回溯月数或 IS/OOS 窗口".to_string());
+        let raw_variants = args["variants"]
+            .as_array()
+            .ok_or_else(|| "缺少 variants 参数数组".to_string())?;
+        if raw_variants.is_empty() {
+            return Err("variants 至少需要 1 组参数".to_string());
         }
-        let audits = self
-            .repo
-            .list_holdout_audits_for_overlap("s1_donchian")
-            .await
-            .unwrap_or_default();
-        for (_fp, old_s, od, oh, _st) in audits {
-            let ov = compute_holdout_overlap(spec.dev_end_ms, spec.holdout_end_ms, od, oh);
-            if ov > 0.50 {
-                return Err(format!(
-                    "建议区间与已消耗盲测 {old_s} 重叠率 {:.1}% (>50%)",
-                    ov * 100.0
-                ));
+
+        let lock_set = self.resolve_workbench_lock_set(workbench, strategy);
+        let mut ignored_locked = Vec::new();
+        let variants: Vec<(String, Value)> = raw_variants
+            .iter()
+            .take(6)
+            .enumerate()
+            .map(|(i, v)| {
+                let lbl = v["label"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| format!("方案{}", i + 1));
+                let raw_p = v.get("params").cloned().unwrap_or_else(|| json!({}));
+                let (filtered, dropped) = self.filter_locked_params(&raw_p, lock_set.as_ref());
+                for d in dropped {
+                    if !ignored_locked.contains(&d) {
+                        ignored_locked.push(d);
+                    }
+                }
+                (lbl, filtered)
+            })
+            .collect();
+
+        let mut cfg = self.config.read().await.clone();
+        let mut enable_dd = true;
+        if let Some(rp) = workbench
+            .and_then(|w| w.get("riskParams"))
+            .and_then(Value::as_object)
+        {
+            if let Some(v) = rp.get("riskPerTradePct").and_then(Value::as_f64) {
+                cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+            }
+            if let Some(v) = rp.get("leverage").and_then(Value::as_f64) {
+                cfg.leverage = (v as i32).clamp(1, 10);
+            }
+            if let Some(v) = rp.get("maxDrawdownPct").and_then(Value::as_f64) {
+                cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+            }
+            if let Some(v) = rp.get("feeRate").and_then(Value::as_f64) {
+                cfg.fee_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("slippageRate").and_then(Value::as_f64) {
+                cfg.slippage_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("enableDrawdownGuard").and_then(Value::as_bool) {
+                enable_dd = v;
+            }
+        }
+        if let Some(ro) = args["riskOverrides"].as_object() {
+            if let Some(v) = ro.get("riskPerTradePct").and_then(Value::as_f64) {
+                cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+            }
+            if let Some(v) = ro.get("leverage").and_then(Value::as_i64) {
+                cfg.leverage = (v as i32).clamp(1, 10);
+            }
+            if let Some(v) = ro.get("maxDrawdownPct").and_then(Value::as_f64) {
+                cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+            }
+            if let Some(v) = ro.get("enableDrawdownGuard").and_then(Value::as_bool) {
+                enable_dd = v;
             }
         }
 
-        let base = build_initial_s1_space();
-        let mut ov_map = HashMap::new();
-        if let Some(obj) = args["searchSpaceOverride"].as_object() {
-            for (k, v) in obj {
-                if let (Some(mn), Some(mx)) = (v["min"].as_f64(), v["max"].as_f64()) {
-                    ov_map.insert(k.clone(), (mn, mx));
+        let end_ms = now_ms();
+        let eval_start = end_ms - days * 86_400_000;
+        let warmup_ms = if is_s2 {
+            ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
+        } else {
+            220 * step_ms
+        };
+        let load_start = eval_start - warmup_ms;
+
+        let (candles, oi, ratio, funding) = self
+            .load_symbol_dataset(&symbol, &market, &timeframe, step_ms, load_start, end_ms, days, is_s2)
+            .await?;
+
+        let (base_s1, base_s2) = self.resolve_base_params(is_s2, &cfg, workbench).await;
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let pool = self.pool.clone();
+        let sym_c = symbol.clone();
+        let tf_c = timeframe.clone();
+        let mkt_c = market.clone();
+        let sub_c = sub_s2;
+        let eval_start_opt = Some(eval_start);
+
+        pool.spawn(move || {
+            let results: Vec<Value> = variants
+                .par_iter()
+                .map(|(label, raw_params)| {
+                    let res = catch_unwind(AssertUnwindSafe(
+                        || -> Result<(bot_core::BacktestOutput, Value), String> {
+                            if is_s2 {
+                                let p = parse_s2_params_flexible(&base_s2, raw_params);
+                                let out = simulate_s2_backtest(
+                                    &candles,
+                                    &oi,
+                                    &ratio,
+                                    &funding,
+                                    &sym_c,
+                                    &sub_c,
+                                    initial_usdt,
+                                    &cfg,
+                                    &tf_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &p,
+                                    None,
+                                    None,
+                                )?;
+                                Ok((out, serde_json::to_value(&p).unwrap_or_else(|_| json!({}))))
+                            } else {
+                                let p = parse_s1_params_flexible(&base_s1, raw_params);
+                                let out = simulate_s1_backtest(
+                                    &candles,
+                                    &sym_c,
+                                    &tf_c,
+                                    initial_usdt,
+                                    &cfg,
+                                    enable_short,
+                                    &funding,
+                                    &mkt_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &p,
+                                    "next_open",
+                                    eval_start_opt,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )?;
+                                Ok((out, serde_json::to_value(&p).unwrap_or_else(|_| json!({}))))
+                            }
+                        },
+                    ));
+                    match res {
+                        Ok(Ok((out, eff_params))) => {
+                            let mut losses: Vec<_> = out
+                                .trades
+                                .iter()
+                                .filter(|t| t.pnl.is_some_and(|x| x < 0.0))
+                                .collect();
+                            losses.sort_by(|a, b| {
+                                a.pnl
+                                    .unwrap_or(0.0)
+                                    .partial_cmp(&b.pnl.unwrap_or(0.0))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            let worst: Vec<Value> = losses
+                                .into_iter()
+                                .take(3)
+                                .map(|t| {
+                                    json!({
+                                        "time": t.time,
+                                        "side": t.side,
+                                        "pnl": t.pnl,
+                                        "reason": t.reason,
+                                    })
+                                })
+                                .collect();
+                            json!({
+                                "label": label,
+                                "ok": true,
+                                "params": eff_params,
+                                "metrics": {
+                                    "totalReturnPct": out.summary.total_return_pct,
+                                    "buyAndHoldPct": out.summary.buy_and_hold_pct,
+                                    "maxDrawdownPct": out.summary.max_drawdown_pct,
+                                    "profitFactor": out.summary.profit_factor,
+                                    "winRatePct": out.summary.win_rate_pct,
+                                    "tradeCount": out.summary.trade_count,
+                                    "closedTrades": out.summary.closed_trades,
+                                    "winTrades": out.summary.win_trades,
+                                    "lossTrades": out.summary.loss_trades,
+                                    "maxConsecutiveLosses": out.summary.max_consecutive_losses,
+                                    "totalFees": out.summary.total_fees,
+                                    "slippageLoss": out.exact_slippage_loss.unwrap_or(0.0),
+                                    "fundingPnl": out.summary.funding_pnl,
+                                    "finalEquity": out.summary.final_equity,
+                                },
+                                "worstTrades": worst,
+                            })
+                        }
+                        Ok(Err(e)) => json!({"label": label, "ok": false, "error": e}),
+                        Err(_) => json!({"label": label, "ok": false, "error": "回测执行异常"}),
+                    }
+                })
+                .collect();
+            let _ = tx.send(results);
+        });
+
+        let mut results = rx.await.map_err(|_| "回测线程池中断".to_string())?;
+        results.sort_by(|a, b| {
+            let ra = a["metrics"]["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+            let rb = b["metrics"]["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        Ok(json!({
+            "ok": true,
+            "strategy": strategy,
+            "symbol": symbol,
+            "market": market,
+            "timeframe": timeframe,
+            "days": days,
+            "initialUsdt": initial_usdt,
+            "ignoredLockedParams": ignored_locked,
+            "results": results,
+        }))
+    }
+
+    async fn exec_multi_symbol_check(
+        &self,
+        args: &Value,
+        workbench: Option<&Value>,
+    ) -> Result<Value, String> {
+        let wb_str = |k: &str| -> Option<&str> {
+            workbench
+                .and_then(|w| w.get(k))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        let strategy = args["strategy"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("strategy"))
+            .unwrap_or("s1_donchian");
+        let is_s2 = strategy == "s2_oi_funding";
+        if strategy != "s1_donchian" && !is_s2 {
+            return Err("仅支持 s1_donchian 或 s2_oi_funding".to_string());
+        }
+        let market = if is_s2 {
+            "futures".to_string()
+        } else {
+            normalize_market(
+                args["market"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| wb_str("market"))
+                    .unwrap_or("futures"),
+            )
+            .to_string()
+        };
+        let timeframe = args["timeframe"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("timeframe"))
+            .unwrap_or(if is_s2 { "15m" } else { "1h" })
+            .to_string();
+        let step_ms =
+            timeframe_ms(&timeframe).ok_or_else(|| format!("不支持的周期: {timeframe}"))?;
+        let wb_days = workbench
+            .and_then(|w| w.get("days"))
+            .and_then(Value::as_u64);
+        let days = if is_s2 {
+            args["days"]
+                .as_u64()
+                .or(wb_days)
+                .unwrap_or(14)
+                .clamp(3, 90) as i64
+        } else {
+            args["days"]
+                .as_u64()
+                .or(wb_days)
+                .unwrap_or(90)
+                .clamp(7, 365) as i64
+        };
+        let initial_usdt = args["initialUsdt"]
+            .as_f64()
+            .or_else(|| workbench.and_then(|w| w.get("initialUsdt")).and_then(Value::as_f64))
+            .unwrap_or(500.0)
+            .clamp(50.0, 100_000.0);
+        let enable_short = args["enableShort"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enableShort")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2a = args["enable2a"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2a")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let enable_2b = args["enable2b"]
+            .as_bool()
+            .or_else(|| workbench.and_then(|w| w.get("enable2b")).and_then(Value::as_bool))
+            .unwrap_or(true);
+        let sub_s2 = if enable_2a && enable_2b {
+            "s2_both".to_string()
+        } else if enable_2a {
+            "s2a_squeeze_long".to_string()
+        } else {
+            "s2b_exhaustion_short".to_string()
+        };
+
+        let mut seen = HashSet::new();
+        let mut symbols = Vec::new();
+        if let Some(arr) = args["symbols"].as_array() {
+            for raw in arr {
+                if let Some(s) = raw.as_str() {
+                    let sym = to_binance_symbol(s);
+                    if sym.len() >= 5 && sym.ends_with("USDT") && seen.insert(sym.clone()) {
+                        symbols.push(sym);
+                        if symbols.len() >= 12 {
+                            break;
+                        }
+                    }
                 }
             }
         }
-        let eff_space = apply_search_space_override(&base, &ov_map).map_err(|e| e.to_string())?;
+        if symbols.is_empty() {
+            for s in DEFAULT_S1_POOL.iter().take(6) {
+                let sym = to_binance_symbol(s);
+                if seen.insert(sym.clone()) {
+                    symbols.push(sym);
+                }
+            }
+        }
+
+        let mut cfg = self.config.read().await.clone();
+        let mut enable_dd = true;
+        if let Some(rp) = workbench
+            .and_then(|w| w.get("riskParams"))
+            .and_then(Value::as_object)
+        {
+            if let Some(v) = rp.get("riskPerTradePct").and_then(Value::as_f64) {
+                cfg.risk_per_trade_pct = v.clamp(0.2, 10.0);
+            }
+            if let Some(v) = rp.get("leverage").and_then(Value::as_f64) {
+                cfg.leverage = (v as i32).clamp(1, 10);
+            }
+            if let Some(v) = rp.get("maxDrawdownPct").and_then(Value::as_f64) {
+                cfg.max_drawdown_pct = v.clamp(5.0, 60.0);
+            }
+            if let Some(v) = rp.get("feeRate").and_then(Value::as_f64) {
+                cfg.fee_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("slippageRate").and_then(Value::as_f64) {
+                cfg.slippage_rate = v.clamp(0.0, 0.02);
+            }
+            if let Some(v) = rp.get("enableDrawdownGuard").and_then(Value::as_bool) {
+                enable_dd = v;
+            }
+        }
+
+        let lock_set = self.resolve_workbench_lock_set(workbench, strategy);
+        let raw_params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+        let (filtered_p, ignored_locked) = self.filter_locked_params(&raw_params, lock_set.as_ref());
+        let (base_s1, base_s2) = self.resolve_base_params(is_s2, &cfg, workbench).await;
+        let eff_s1 = parse_s1_params_flexible(&base_s1, &filtered_p);
+        let eff_s2 = parse_s2_params_flexible(&base_s2, &filtered_p);
+
+        let end_ms = now_ms();
+        let eval_start = end_ms - days * 86_400_000;
+        let warmup_ms = if is_s2 {
+            ((86_400_000 / step_ms.max(60_000)).max(24) + 32) * step_ms
+        } else {
+            220 * step_ms
+        };
+        let load_start = eval_start - warmup_ms;
+
+        struct SymData {
+            symbol: String,
+            candles: Vec<KLineBar>,
+            oi: Vec<OiPoint>,
+            ratio: Vec<RatioPoint>,
+            funding: Vec<FundingPoint>,
+        }
+        let mut datasets = Vec::new();
+        let mut failed = Vec::new();
+        for sym in symbols {
+            match self
+                .load_symbol_dataset(&sym, &market, &timeframe, step_ms, load_start, end_ms, days, is_s2)
+                .await
+            {
+                Ok((candles, oi, ratio, funding)) => datasets.push(SymData {
+                    symbol: sym,
+                    candles,
+                    oi,
+                    ratio,
+                    funding,
+                }),
+                Err(e) => failed.push(json!({"symbol": sym, "ok": false, "error": e})),
+            }
+        }
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let pool = self.pool.clone();
+        let tf_c = timeframe.clone();
+        let mkt_c = market.clone();
+        let sub_c = sub_s2;
+        let eval_start_opt = Some(eval_start);
+
+        pool.spawn(move || {
+            let items: Vec<Value> = datasets
+                .par_iter()
+                .map(|ds| {
+                    let res = catch_unwind(AssertUnwindSafe(
+                        || -> Result<bot_core::BacktestOutput, String> {
+                            if is_s2 {
+                                simulate_s2_backtest(
+                                    &ds.candles,
+                                    &ds.oi,
+                                    &ds.ratio,
+                                    &ds.funding,
+                                    &ds.symbol,
+                                    &sub_c,
+                                    initial_usdt,
+                                    &cfg,
+                                    &tf_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s2,
+                                    None,
+                                    None,
+                                )
+                            } else {
+                                simulate_s1_backtest(
+                                    &ds.candles,
+                                    &ds.symbol,
+                                    &tf_c,
+                                    initial_usdt,
+                                    &cfg,
+                                    enable_short,
+                                    &ds.funding,
+                                    &mkt_c,
+                                    enable_dd,
+                                    -0.002,
+                                    &eff_s1,
+                                    "next_open",
+                                    eval_start_opt,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                            }
+                        },
+                    ));
+                    match res {
+                        Ok(Ok(bt)) => json!({
+                            "symbol": ds.symbol,
+                            "ok": true,
+                            "totalReturnPct": bt.summary.total_return_pct,
+                            "buyAndHoldPct": bt.summary.buy_and_hold_pct,
+                            "maxDrawdownPct": bt.summary.max_drawdown_pct,
+                            "winRatePct": bt.summary.win_rate_pct,
+                            "profitFactor": bt.summary.profit_factor,
+                            "tradeCount": bt.summary.trade_count,
+                        }),
+                        Ok(Err(e)) => json!({"symbol": ds.symbol, "ok": false, "error": e}),
+                        Err(_) => json!({"symbol": ds.symbol, "ok": false, "error": "回测执行异常"}),
+                    }
+                })
+                .collect();
+            let _ = tx.send(items);
+        });
+
+        let mut items = rx.await.map_err(|_| "回测线程池中断".to_string())?;
+        items.extend(failed);
+        items.sort_by(|a, b| {
+            let ra = a["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+            let rb = b["totalReturnPct"].as_f64().unwrap_or(-9999.0);
+            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let ok_items: Vec<&Value> = items
+            .iter()
+            .filter(|x| x["ok"].as_bool().unwrap_or(false))
+            .collect();
+        let cnt = ok_items.len();
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let summary = if cnt > 0 {
+            let profitable = ok_items
+                .iter()
+                .filter(|x| x["totalReturnPct"].as_f64().unwrap_or(0.0) > 0.0)
+                .count();
+            let avg_ret = ok_items
+                .iter()
+                .map(|x| x["totalReturnPct"].as_f64().unwrap_or(0.0))
+                .sum::<f64>()
+                / cnt as f64;
+            let avg_dd = ok_items
+                .iter()
+                .map(|x| x["maxDrawdownPct"].as_f64().unwrap_or(0.0))
+                .sum::<f64>()
+                / cnt as f64;
+            let avg_wr = ok_items
+                .iter()
+                .map(|x| x["winRatePct"].as_f64().unwrap_or(0.0))
+                .sum::<f64>()
+                / cnt as f64;
+            let trades: usize = ok_items
+                .iter()
+                .map(|x| x["tradeCount"].as_u64().unwrap_or(0) as usize)
+                .sum();
+            json!({
+                "symbolCount": cnt,
+                "profitableCount": profitable,
+                "avgReturnPct": round2(avg_ret),
+                "avgMaxDrawdownPct": round2(avg_dd),
+                "avgWinRatePct": round2(avg_wr),
+                "totalTrades": trades,
+            })
+        } else {
+            json!({
+                "symbolCount": 0,
+                "profitableCount": 0,
+                "avgReturnPct": 0.0,
+                "avgMaxDrawdownPct": 0.0,
+                "avgWinRatePct": 0.0,
+                "totalTrades": 0,
+            })
+        };
+
+        Ok(json!({
+            "ok": true,
+            "strategy": strategy,
+            "timeframe": timeframe,
+            "days": days,
+            "ignoredLockedParams": ignored_locked,
+            "summary": summary,
+            "items": items,
+        }))
+    }
+
+    async fn build_param_action_card(
+        &self,
+        args: &Value,
+        workbench: Option<&Value>,
+    ) -> Result<Value, String> {
+        let wb_str = |k: &str| -> Option<&str> {
+            workbench
+                .and_then(|w| w.get(k))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        let strategy = args["strategy"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("strategy"))
+            .unwrap_or("s1_donchian");
+        let is_s2 = strategy == "s2_oi_funding";
+        if strategy != "s1_donchian" && !is_s2 {
+            return Err("仅支持 s1_donchian 或 s2_oi_funding".to_string());
+        }
+        let symbol = to_binance_symbol(
+            args["symbol"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| wb_str("symbol"))
+                .unwrap_or("ETHUSDT"),
+        );
+        let market = if is_s2 {
+            "futures".to_string()
+        } else {
+            normalize_market(
+                args["market"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| wb_str("market"))
+                    .unwrap_or("futures"),
+            )
+            .to_string()
+        };
+        let timeframe = args["timeframe"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| wb_str("timeframe"))
+            .unwrap_or(if is_s2 { "15m" } else { "1h" });
+        let wb_days = workbench
+            .and_then(|w| w.get("days"))
+            .and_then(Value::as_u64);
+        let days = args["days"]
+            .as_u64()
+            .or(wb_days)
+            .unwrap_or(if is_s2 { 14 } else { 90 })
+            .clamp(3, 365);
+
+        let lock_set = self.resolve_workbench_lock_set(workbench, strategy);
+        let raw_params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+        let (filtered_params, ignored_locked) =
+            self.filter_locked_params(&raw_params, lock_set.as_ref());
+
         let cfg = self.config.read().await.clone();
-        let base_eff = effective_risk_json(&cfg);
-        let default_s1 = S1Params::default();
-
-        let risk_ov: Option<SessionRiskOverrideDto> = match args.get("riskOverride") {
-            Some(v) if !v.is_null() => Some(
-                serde_json::from_value(v.clone())
-                    .map_err(|e| format!("riskOverride 格式无效: {e}"))?,
-            ),
-            _ => None,
+        let (base_s1, base_s2) = self.resolve_base_params(is_s2, &cfg, workbench).await;
+        let (eff_params, cur_params) = if is_s2 {
+            let eff = parse_s2_params_flexible(&base_s2, &filtered_params);
+            (
+                serde_json::to_value(&eff).unwrap_or_else(|_| json!({})),
+                serde_json::to_value(&base_s2).unwrap_or_else(|_| json!({})),
+            )
+        } else {
+            let eff = parse_s1_params_flexible(&base_s1, &filtered_params);
+            (
+                serde_json::to_value(&eff).unwrap_or_else(|_| json!({})),
+                serde_json::to_value(&base_s1).unwrap_or_else(|_| json!({})),
+            )
         };
-        let fixed_ov: Option<S1FixedParamsOverrideDto> = match args.get("fixedParamsOverride") {
-            Some(v) if !v.is_null() => Some(
-                serde_json::from_value(v.clone())
-                    .map_err(|e| format!("fixedParamsOverride 格式无效: {e}"))?,
-            ),
-            _ => None,
-        };
-        let _ = apply_session_risk_override(&cfg, risk_ov.as_ref()).map_err(|e| e.to_string())?;
-        let _ = apply_s1_fixed_override(fixed_ov.as_ref()).map_err(|e| e.to_string())?;
-
-        let mut override_diffs = Vec::new();
-        if let Some(r) = risk_ov.as_ref() {
-            if let Some(v) = r.risk_per_trade_pct {
-                override_diffs.push(json!({
-                    "param": "riskPerTradePct",
-                    "label": "单笔风险比例",
-                    "group": "risk",
-                    "defaultVal": base_eff["riskPerTradePct"].as_f64().unwrap_or(2.0),
-                    "value": v,
-                    "unit": "%",
-                }));
-            }
-            if let Some(v) = r.max_concurrent_positions {
-                override_diffs.push(json!({
-                    "param": "maxConcurrentPositions",
-                    "label": "最大同时持仓数",
-                    "group": "risk",
-                    "defaultVal": base_eff["maxConcurrentPositions"].as_u64().unwrap_or(3),
-                    "value": v,
-                    "unit": "个",
-                }));
-            }
-        }
-        if let Some(f) = fixed_ov.as_ref() {
-            if let Some(v) = f.dc_exit_period {
-                override_diffs.push(json!({
-                    "param": "dc_exit_period",
-                    "label": "反向通道平仓周期",
-                    "group": "strategy",
-                    "defaultVal": default_s1.dc_exit_period,
-                    "value": v,
-                    "unit": "根",
-                }));
-            }
-            if let Some(v) = f.max_stretch_atr {
-                override_diffs.push(json!({
-                    "param": "max_stretch_atr",
-                    "label": "防追高乖离上限",
-                    "group": "strategy",
-                    "defaultVal": default_s1.max_stretch_atr,
-                    "value": v,
-                    "unit": "ATR",
-                }));
-            }
-            if let Some(v) = f.breakeven_r {
-                override_diffs.push(json!({
-                    "param": "breakeven_r",
-                    "label": "保本止损触发倍数",
-                    "group": "strategy",
-                    "defaultVal": default_s1.breakeven_r,
-                    "value": v,
-                    "unit": "R",
-                }));
-            }
-            if let Some(v) = f.vol_multiplier {
-                override_diffs.push(json!({
-                    "param": "vol_multiplier",
-                    "label": "突破放量门槛",
-                    "group": "strategy",
-                    "defaultVal": default_s1.vol_multiplier,
-                    "value": v,
-                    "unit": "x",
-                }));
-            }
-        }
-        let risk_ov_out = risk_ov
-            .as_ref()
-            .filter(|r| !r.is_empty())
-            .map(|r| json!(r))
-            .unwrap_or(Value::Null);
-        let fixed_ov_out = fixed_ov
-            .as_ref()
-            .filter(|f| !f.is_empty())
-            .map(|f| json!(f))
-            .unwrap_or(Value::Null);
 
         let mut diffs = Vec::new();
-        let mut override_out = serde_json::Map::new();
-        for (k, sp) in &eff_space {
-            let bs = &base[k];
-            override_out.insert(k.clone(), json!({"min": sp.min, "max": sp.max}));
-            diffs.push(json!({
-                "param": k,
-                "label": sp.label,
-                "defaultMin": bs.min,
-                "defaultMax": bs.max,
-                "min": sp.min,
-                "max": sp.max,
-                "step": sp.step,
-                "hardMin": sp.hard_min,
-                "hardMax": sp.hard_max,
-            }));
+        if let (Some(eo), Some(co)) = (eff_params.as_object(), cur_params.as_object()) {
+            for (k, nv) in eo {
+                let cv = co.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                let val = nv.as_f64().unwrap_or(0.0);
+                if (val - cv).abs() > 1e-6 {
+                    diffs.push(json!({
+                        "param": k,
+                        "label": param_label_cn(k),
+                        "currentVal": cv,
+                        "newVal": val,
+                    }));
+                }
+            }
         }
 
-        let prop_id = format!(
-            "prop_{}_{}",
+        let action_id = format!(
+            "act_{}_{}",
             Utc::now().timestamp(),
             &Uuid::new_v4().simple().to_string()[..6]
         );
-        let dev_days = (spec.dev_end_ms - start_ms) / 86_400_000;
-        let holdout_days = (spec.holdout_end_ms - spec.dev_end_ms) / 86_400_000;
         Ok(json!({
-            "proposalId": prop_id,
-            "title": args["title"].as_str().unwrap_or("S1 参数优化提案"),
-            "rationale": args["rationale"].as_str().unwrap_or("基于审计结论生成"),
-            "strategy": "s1_donchian",
-            "timeframe": tf,
-            "symbols": syms,
-            "lookbackMonths": lookback,
-            "maxRounds": max_rounds,
-            "trialsPerRound": trials,
-            "isDays": is_days,
-            "oosDays": oos_days,
-            "embargoDays": embargo,
-            "minOosTrades": min_trades,
-            "enableShort": enable_short,
-            "initialUsdt": initial_usdt,
-            "searchSpaceOverride": Value::Object(override_out),
-            "spaceDiffs": diffs,
-            "riskOverride": risk_ov_out,
-            "fixedParamsOverride": fixed_ov_out,
-            "overrideDiffs": override_diffs,
-            "estimatedFolds": folds.len(),
-            "devDays": dev_days,
-            "holdoutDays": holdout_days,
-            "estimatedTrials": max_rounds * trials + 1,
-            "createdAtTs": now,
+            "actionId": action_id,
+            "title": args["title"].as_str().unwrap_or("参数调优方案"),
+            "rationale": args["rationale"].as_str().unwrap_or("基于多组回测对比择优"),
+            "strategy": strategy,
+            "symbol": symbol,
+            "market": market,
+            "timeframe": timeframe,
+            "days": days,
+            "enableShort": args["enableShort"]
+                .as_bool()
+                .or_else(|| workbench.and_then(|w| w.get("enableShort")).and_then(Value::as_bool))
+                .unwrap_or(true),
+            "enable2a": args["enable2a"]
+                .as_bool()
+                .or_else(|| workbench.and_then(|w| w.get("enable2a")).and_then(Value::as_bool))
+                .unwrap_or(true),
+            "enable2b": args["enable2b"]
+                .as_bool()
+                .or_else(|| workbench.and_then(|w| w.get("enable2b")).and_then(Value::as_bool))
+                .unwrap_or(true),
+            "params": eff_params,
+            "paramDiffs": diffs,
+            "ignoredLockedParams": ignored_locked,
+            "riskOverrides": args.get("riskOverrides").cloned().unwrap_or(Value::Null),
+            "metrics": args.get("metrics").cloned().unwrap_or(Value::Null),
+            "createdAtTs": now_ms(),
         }))
+    }
+
+    fn format_workbench_brief(wb: &Value) -> String {
+        let strat = wb["strategy"].as_str().unwrap_or("s1_donchian");
+        let strat_cn = if strat == "s2_oi_funding" {
+            "主力资金异动"
+        } else {
+            "顺势突破追踪"
+        };
+        let symbol = wb["symbol"].as_str().unwrap_or("-");
+        let tf = wb["timeframe"].as_str().unwrap_or("-");
+        let days = wb["days"].as_u64().unwrap_or(0);
+        let unlocked_labels: Vec<&str> = wb["unlockedParams"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(param_label_cn)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unlocked_str = if unlocked_labels.is_empty() {
+            "全部已锁定（不可修改任何参数）".to_string()
+        } else {
+            unlocked_labels.join("、")
+        };
+        let mut lines = vec![
+            format!("当前回测工作台：{strat_cn} · {symbol} · {tf} · 近 {days} 天"),
+            format!("用户允许修改的已解锁参数：{unlocked_str}"),
+        ];
+        if let Some(lr) = wb.get("latestResult").and_then(Value::as_object) {
+            let ret = lr.get("totalReturnPct").and_then(Value::as_f64).unwrap_or(0.0);
+            let bnh = lr.get("buyAndHoldPct").and_then(Value::as_f64).unwrap_or(0.0);
+            let dd = lr.get("maxDrawdownPct").and_then(Value::as_f64).unwrap_or(0.0);
+            let wr = lr.get("winRatePct").and_then(Value::as_f64).unwrap_or(0.0);
+            let pf = lr.get("profitFactor").and_then(Value::as_f64).unwrap_or(0.0);
+            let trades = lr.get("tradeCount").and_then(Value::as_f64).unwrap_or(0.0);
+            lines.push(format!(
+                "当前主图结果：收益 {ret:.2}%（现货基准 {bnh:.2}%）| 最大回撤 {dd:.2}% | 胜率 {wr:.1}% | 盈亏比 {pf:.2} | 交易 {trades:.0} 笔"
+            ));
+        }
+        lines.push(format!("完整工作台上下文 JSON：{wb}"));
+        lines.join("\n")
     }
 
     async fn prepare_thread_and_user_msg(
@@ -566,12 +1547,13 @@ impl QuantChatAgent {
         thread_id: Option<&str>,
         message: &str,
         raw_ctx: &Value,
-    ) -> BotResult<(String, Value, Vec<Value>)> {
+    ) -> BotResult<(String, Value, Vec<Value>, Option<Value>)> {
         let trimmed = message.trim();
         if trimmed.is_empty() {
             return Err(BotError::bad_request("EMPTY_MESSAGE", "消息内容不能为空"));
         }
         let ctx = sanitize_chat_context(raw_ctx);
+        let workbench = ctx.get("workbench").cloned();
         let tid = match thread_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => {
                 if self.repo.get_chat_thread(id).await?.is_none() {
@@ -600,10 +1582,15 @@ impl QuantChatAgent {
             .await
             .unwrap_or_default();
         let mut llm_msgs = vec![json!({"role": "system", "content": CHAT_SYSTEM_PROMPT})];
-        if ctx.as_object().is_some_and(|m| !m.is_empty()) {
+        if let Some(wb) = &workbench {
             llm_msgs.push(json!({
                 "role": "system",
-                "content": format!("当前页面上下文（已白名单过滤）：{ctx}")
+                "content": Self::format_workbench_brief(wb),
+            }));
+        } else if ctx.as_object().is_some_and(|m| !m.is_empty()) {
+            llm_msgs.push(json!({
+                "role": "system",
+                "content": format!("当前页面上下文：{ctx}")
             }));
         }
         for m in history {
@@ -615,7 +1602,7 @@ impl QuantChatAgent {
                 }));
             }
         }
-        Ok((tid, user_msg, llm_msgs))
+        Ok((tid, user_msg, llm_msgs, workbench))
     }
 
     pub async fn chat(
@@ -624,11 +1611,11 @@ impl QuantChatAgent {
         message: &str,
         raw_ctx: &Value,
     ) -> BotResult<Value> {
-        let (tid, user_msg, llm_msgs) = self
+        let (tid, user_msg, llm_msgs, workbench) = self
             .prepare_thread_and_user_msg(thread_id, message, raw_ctx)
             .await?;
         let (tx, mut rx) = mpsc::channel(128);
-        self.run_stream_inner(tid.clone(), user_msg.clone(), llm_msgs, tx)
+        self.run_stream_inner(tid.clone(), user_msg.clone(), llm_msgs, workbench, tx)
             .await;
         let mut last_assistant = json!({});
         while let Some(ev) = rx.recv().await {
@@ -649,12 +1636,13 @@ impl QuantChatAgent {
         message: String,
         raw_ctx: Value,
     ) -> BotResult<mpsc::Receiver<SseEvent>> {
-        let (tid, user_msg, llm_msgs) = self
+        let (tid, user_msg, llm_msgs, workbench) = self
             .prepare_thread_and_user_msg(thread_id.as_deref(), &message, &raw_ctx)
             .await?;
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
-            self.run_stream_inner(tid, user_msg, llm_msgs, tx).await;
+            self.run_stream_inner(tid, user_msg, llm_msgs, workbench, tx)
+                .await;
         });
         Ok(rx)
     }
@@ -664,6 +1652,7 @@ impl QuantChatAgent {
         tid: String,
         user_msg: Value,
         mut messages: Vec<Value>,
+        workbench: Option<Value>,
         tx: mpsc::Sender<SseEvent>,
     ) {
         let env_s = self.env.read().await.clone();
@@ -687,7 +1676,7 @@ impl QuantChatAgent {
         }
 
         if base_url.is_empty() || api_key.is_empty() {
-            let hint = "尚未配置 LLM 接口（请在「设置 → 优化器 LLM」填写 Base URL 与 API Key）。";
+            let hint = "尚未配置 AI 接口（请在「设置 → LLM 配置」填写 Base URL 与 API Key）。";
             let _ = tx
                 .send(SseEvent {
                     event: "delta".to_string(),
@@ -737,11 +1726,11 @@ impl QuantChatAgent {
         let mut full_content = String::new();
         let mut full_reasoning = String::new();
         let mut tool_calls_record = Vec::new();
-        let mut proposals = Vec::new();
+        let mut param_actions = Vec::new();
         let mut calls_used = 0_usize;
         let mut truncated = false;
 
-        for _round in 0..5 {
+        for _round in 0..8 {
             if tx.is_closed() {
                 truncated = true;
                 break;
@@ -925,7 +1914,7 @@ impl QuantChatAgent {
                 let Some((call_id, fn_name, raw_args)) = pending_tools.remove(&i) else {
                     continue;
                 };
-                if calls_used >= 6 {
+                if calls_used >= 12 {
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -942,7 +1931,9 @@ impl QuantChatAgent {
                         data: json!({"callId": call_id, "tool": fn_name, "args": parsed_args}),
                     })
                     .await;
-                let (result_str, prop_opt) = self.exec_tool(&fn_name, &parsed_args).await;
+                let (result_str, _prop_opt, act_opt) = self
+                    .exec_tool(&fn_name, &parsed_args, workbench.as_ref())
+                    .await;
                 let bytes_len = result_str.len();
                 tool_calls_record.push(json!({
                     "callId": call_id,
@@ -956,12 +1947,12 @@ impl QuantChatAgent {
                         data: json!({"callId": call_id, "tool": fn_name, "args": parsed_args, "resultBytes": bytes_len}),
                     })
                     .await;
-                if let Some(prop) = prop_opt {
-                    proposals.push(prop.clone());
+                if let Some(act) = act_opt {
+                    param_actions.push(act.clone());
                     let _ = tx
                         .send(SseEvent {
-                            event: "proposal".to_string(),
-                            data: json!({"proposal": prop}),
+                            event: "param_action".to_string(),
+                            data: json!({"paramAction": act}),
                         })
                         .await;
                 }
@@ -980,8 +1971,8 @@ impl QuantChatAgent {
         if !full_reasoning.is_empty() {
             meta["reasoning"] = json!(full_reasoning);
         }
-        if !proposals.is_empty() {
-            meta["proposals"] = json!(proposals);
+        if !param_actions.is_empty() {
+            meta["paramActions"] = json!(param_actions);
         }
         let assistant_msg = self
             .repo
@@ -996,7 +1987,6 @@ impl QuantChatAgent {
             .await
             .unwrap_or_else(|_| json!({}));
         let _ = self.repo.touch_chat_thread(&tid, None, None).await;
-        let _ = &S1Params::default();
 
         if !truncated {
             let _ = tx
@@ -1006,5 +1996,64 @@ impl QuantChatAgent {
                 })
                 .await;
         }
+    }
+}
+
+fn param_label_cn(key: &str) -> &str {
+    match key {
+        // S1 (15)
+        "ema_period" => "趋势均线周期",
+        "dc_entry_period" => "突破入场周期",
+        "dc_exit_period" => "反向通道平仓",
+        "atr_period" => "波动率周期",
+        "adx_period" => "趋势强弱周期",
+        "adx_threshold" => "趋势强弱门槛",
+        "vol_ma_period" => "成交均量周期",
+        "vol_multiplier" => "突破放量倍数",
+        "max_stretch_atr" => "防追高偏离上限",
+        "init_sl_atr_mult" => "初始止损倍数",
+        "min_sl_pct" => "最小止损%",
+        "max_sl_pct" => "最大止损%",
+        "breakeven_r" => "保本触发倍数",
+        "trailing_atr_mult" => "追踪止盈倍数",
+        "cooldown_hours" => "平仓冷却小时",
+        // S2 公共 (2, atr_period 复用上方)
+        "min_quote_volume_24h" => "24h 最低成交额",
+        // S2A (16)
+        "s2a_oi_15m_min_pct" => "2A 15m 持仓增幅%",
+        "s2a_oi_1h_min_pct" => "2A 1h 持仓增幅%",
+        "s2a_gain_min_pct" => "2A 最小涨幅%",
+        "s2a_gain_max_pct" => "2A 最大涨幅%",
+        "s2a_breakout_lookback" => "2A 突破回看K线",
+        "s2a_taker_ratio_min" => "2A 主动买卖比下限",
+        "s2a_funding_max_pct" => "2A 资金费率上限%",
+        "s2a_sl_atr_mult" => "2A 止损倍数",
+        "s2a_min_sl_pct" => "2A 最小止损%",
+        "s2a_max_sl_pct" => "2A 最大止损%",
+        "s2a_trailing_act_pct" => "2A 追踪止盈启动%",
+        "s2a_trailing_callback_pct" => "2A 追踪回撤%",
+        "s2a_oi_exit_drop_pct" => "2A 持仓撤退离场%",
+        "s2a_oi_exit_min_profit_pct" => "2A 撤退保底盈利%",
+        "s2a_max_hold_hours" => "2A 最长持仓小时",
+        "s2a_time_stop_min_profit_pct" => "2A 超时最低盈利%",
+        // S2B (17)
+        "s2b_change_24h_min_pct" => "2B 24h 涨幅门槛%",
+        "s2b_stall_bars" => "2B 滞涨K线数",
+        "s2b_break_low_lookback" => "2B 跌破前低回看",
+        "s2b_drop_min_pct" => "2B 最小跌幅%",
+        "s2b_drop_max_pct" => "2B 最大跌幅%",
+        "s2b_oi_drop_min_pct" => "2B 持仓下降门槛%",
+        "s2b_taker_ratio_max" => "2B 主动买卖比上限",
+        "s2b_funding_min_pct" => "2B 资金费率下限%",
+        "s2b_sl_atr_mult" => "2B 止损倍数",
+        "s2b_max_sl_pct" => "2B 最大止损%",
+        "s2b_partial_r" => "2B 分批止盈倍数",
+        "s2b_partial_ratio_pct" => "2B 分批止盈比例%",
+        "s2b_trailing_act_pct" => "2B 追踪止盈启动%",
+        "s2b_trailing_callback_pct" => "2B 追踪回撤%",
+        "s2b_max_hold_hours" => "2B 最长持仓小时",
+        "s2b_time_stop_min_profit_pct" => "2B 超时最低盈利%",
+        "s2b_cooldown_hours" => "2B 平仓冷却小时",
+        other => other,
     }
 }

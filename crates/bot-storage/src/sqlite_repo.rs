@@ -1678,174 +1678,6 @@ impl SqliteRepository {
             .collect())
     }
 
-    // ==================== Optimizer Holdout & Sessions ====================
-
-    pub async fn list_holdout_audits_for_overlap(
-        &self,
-        strategy: &str,
-    ) -> BotResult<Vec<(String, String, i64, i64, String)>> {
-        let rows = sqlx::query(
-            "SELECT dataset_fingerprint, session_id, dev_end_ms, holdout_end_ms, status
-             FROM opt_holdout_audits
-             WHERE strategy = ? AND status IN ('CONSUMED', 'UNSEALING', 'CONSUMED_ERROR')",
-        )
-        .bind(strategy)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| BotError::Storage(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    r.try_get("dataset_fingerprint").unwrap_or_default(),
-                    r.try_get("session_id").unwrap_or_default(),
-                    r.try_get("dev_end_ms").unwrap_or(0),
-                    r.try_get("holdout_end_ms").unwrap_or(0),
-                    r.try_get("status").unwrap_or_default(),
-                )
-            })
-            .collect())
-    }
-
-    pub async fn get_holdout_audit(&self, fingerprint: &str) -> BotResult<Option<Value>> {
-        let row = sqlx::query(
-            "SELECT dataset_fingerprint, session_id, strategy, symbols_json, dev_end_ms, holdout_end_ms,
-                    status, candidate_trial_id, candidate_params_json, holdout_metrics_json,
-                    holdout_stress_json, holdout_equity_json, passed, reject_reasons_json, created_at_ms, unsealed_at_ms
-             FROM opt_holdout_audits WHERE dataset_fingerprint = ?",
-        )
-        .bind(fingerprint)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| BotError::Storage(e.to_string()))?;
-        Ok(row.map(|r| {
-            let syms: String = r.try_get("symbols_json").unwrap_or_else(|_| "[]".to_string());
-            let cparams: String = r.try_get("candidate_params_json").unwrap_or_else(|_| "{}".to_string());
-            let hmet: String = r.try_get("holdout_metrics_json").unwrap_or_else(|_| "{}".to_string());
-            let hstr: String = r.try_get("holdout_stress_json").unwrap_or_else(|_| "{}".to_string());
-            let heq: String = r.try_get("holdout_equity_json").unwrap_or_else(|_| "[]".to_string());
-            let rr: String = r.try_get("reject_reasons_json").unwrap_or_else(|_| "[]".to_string());
-            json!({
-                "datasetFingerprint": r.try_get::<String, _>("dataset_fingerprint").unwrap_or_default(),
-                "sessionId": r.try_get::<String, _>("session_id").unwrap_or_default(),
-                "strategy": r.try_get::<String, _>("strategy").unwrap_or_default(),
-                "symbols": serde_json::from_str::<Vec<String>>(&syms).unwrap_or_default(),
-                "devEndMs": r.try_get::<i64, _>("dev_end_ms").unwrap_or(0),
-                "holdoutEndMs": r.try_get::<i64, _>("holdout_end_ms").unwrap_or(0),
-                "status": r.try_get::<String, _>("status").unwrap_or_default(),
-                "candidateTrialId": r.try_get::<String, _>("candidate_trial_id").unwrap_or_default(),
-                "candidateParams": serde_json::from_str::<Value>(&cparams).unwrap_or_else(|_| json!({})),
-                "holdoutMetrics": serde_json::from_str::<Value>(&hmet).unwrap_or_else(|_| json!({})),
-                "holdoutStress": serde_json::from_str::<Value>(&hstr).unwrap_or_else(|_| json!({})),
-                "holdoutEquity": serde_json::from_str::<Vec<Value>>(&heq).unwrap_or_default(),
-                "passed": r.try_get::<i64, _>("passed").unwrap_or(0) != 0,
-                "rejectReasons": serde_json::from_str::<Vec<String>>(&rr).unwrap_or_default(),
-                "createdAtTs": r.try_get::<i64, _>("created_at_ms").unwrap_or(0),
-                "unsealedAtTs": r.try_get::<Option<i64>, _>("unsealed_at_ms").unwrap_or(None),
-            })
-        }))
-    }
-
-    pub async fn create_or_reuse_sealed_audit(
-        &self,
-        fingerprint: &str,
-        session_id: &str,
-        strategy: &str,
-        symbols: &[String],
-        dev_end_ms: i64,
-        holdout_end_ms: i64,
-    ) -> BotResult<()> {
-        let ts = now_ms();
-        let existing = self.get_holdout_audit(fingerprint).await?;
-        if let Some(ex) = existing {
-            let st = ex["status"].as_str().unwrap_or("");
-            if st != "SEALED" {
-                return Err(BotError::InvalidInput(format!(
-                    "该数据集指纹已存在状态为 {st} 的盲测审计记录，禁止覆盖"
-                )));
-            }
-            sqlx::query(
-                "UPDATE opt_holdout_audits SET session_id = ?, created_at_ms = ? WHERE dataset_fingerprint = ? AND status = 'SEALED'",
-            )
-            .bind(session_id)
-            .bind(ts)
-            .bind(fingerprint)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| BotError::Storage(e.to_string()))?;
-            return Ok(());
-        }
-        sqlx::query(
-            "INSERT INTO opt_holdout_audits (dataset_fingerprint, session_id, strategy, symbols_json, dev_end_ms, holdout_end_ms, status, created_at_ms)
-             VALUES (?, ?, ?, ?, ?, ?, 'SEALED', ?)",
-        )
-        .bind(fingerprint)
-        .bind(session_id)
-        .bind(strategy)
-        .bind(serde_json::to_string(symbols).unwrap_or_else(|_| "[]".to_string()))
-        .bind(dev_end_ms)
-        .bind(holdout_end_ms)
-        .bind(ts)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| BotError::Storage(e.to_string()))?;
-        Ok(())
-    }
-
-    /// Atomic lock acquisition (P0-06): returns `true` only for the single winning caller.
-    pub async fn try_acquire_holdout_unseal(&self, fingerprint: &str) -> BotResult<bool> {
-        let res = sqlx::query(
-            "UPDATE opt_holdout_audits SET status = 'UNSEALING', unsealed_at_ms = ?
-             WHERE dataset_fingerprint = ? AND status = 'SEALED'",
-        )
-        .bind(now_ms())
-        .bind(fingerprint)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| BotError::Storage(e.to_string()))?;
-        Ok(res.rows_affected() == 1)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn finalize_holdout_audit(
-        &self,
-        fingerprint: &str,
-        status: &str,
-        candidate_trial_id: &str,
-        candidate_params: &Value,
-        holdout_metrics: &Value,
-        holdout_stress: &Value,
-        holdout_equity: &[Value],
-        passed: bool,
-        reject_reasons: &[String],
-    ) -> BotResult<()> {
-        let safe_status = if status == "CONSUMED" {
-            "CONSUMED"
-        } else {
-            "CONSUMED_ERROR"
-        };
-        sqlx::query(
-            "UPDATE opt_holdout_audits SET
-               status = ?, candidate_trial_id = ?, candidate_params_json = ?,
-               holdout_metrics_json = ?, holdout_stress_json = ?, holdout_equity_json = ?,
-               passed = ?, reject_reasons_json = ?
-             WHERE dataset_fingerprint = ?",
-        )
-        .bind(safe_status)
-        .bind(candidate_trial_id)
-        .bind(serde_json::to_string(candidate_params).unwrap_or_else(|_| "{}".to_string()))
-        .bind(serde_json::to_string(holdout_metrics).unwrap_or_else(|_| "{}".to_string()))
-        .bind(serde_json::to_string(holdout_stress).unwrap_or_else(|_| "{}".to_string()))
-        .bind(serde_json::to_string(holdout_equity).unwrap_or_else(|_| "[]".to_string()))
-        .bind(i64::from(passed))
-        .bind(serde_json::to_string(reject_reasons).unwrap_or_else(|_| "[]".to_string()))
-        .bind(fingerprint)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| BotError::Storage(e.to_string()))?;
-        Ok(())
-    }
-
     // ==================== Strategy Profiles (P1-04 single-ACTIVE) ====================
 
     pub async fn insert_strategy_profile(&self, p: &Value) -> BotResult<()> {
@@ -1966,6 +1798,17 @@ impl SqliteRepository {
             .await
             .map_err(|e| BotError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    pub async fn delete_strategy_profile(&self, profile_id: &str) -> BotResult<bool> {
+        let res = sqlx::query(
+            "DELETE FROM strategy_profiles WHERE profile_id = ? AND status != 'ACTIVE'",
+        )
+        .bind(profile_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BotError::Storage(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn count_tables(&self) -> BotResult<i64> {

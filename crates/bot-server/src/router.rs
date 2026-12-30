@@ -87,6 +87,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/backtest/run", post(routes_core::post_backtest_run))
         .route(
+            "/backtest/multi-eval",
+            post(routes_core::post_backtest_multi_eval),
+        )
+        .route(
             "/backtest/cancel/{job_id}",
             post(routes_core::cancel_backtest),
         )
@@ -107,27 +111,17 @@ pub fn build_router(state: AppState) -> Router {
             post(routes_core::test_connection),
         )
         .route("/settings/test-llm", post(routes_core::test_llm))
-        // Optimizer 11 routes
+        // Presets & Drift routes
         .route("/optimizer/meta", get(routes_optimizer::get_optimizer_meta))
-        .route(
-            "/optimizer/sessions",
-            get(routes_optimizer::list_optimizer_sessions)
-                .post(routes_optimizer::create_optimizer_session),
-        )
-        .route(
-            "/optimizer/sessions/{session_id}",
-            get(routes_optimizer::get_optimizer_session_detail)
-                .delete(routes_optimizer::delete_optimizer_session),
-        )
-        .route(
-            "/optimizer/sessions/{session_id}/cancel",
-            post(routes_optimizer::cancel_optimizer_session),
-        )
-        .route(
-            "/optimizer/sessions/{session_id}/unseal-holdout",
-            post(routes_optimizer::unseal_holdout),
-        )
         .route("/optimizer/profiles", get(routes_optimizer::list_profiles))
+        .route(
+            "/optimizer/profiles/apply-direct",
+            post(routes_optimizer::apply_direct_profile),
+        )
+        .route(
+            "/optimizer/profiles/{profile_id}",
+            delete(routes_optimizer::delete_profile),
+        )
         .route(
             "/optimizer/profiles/{profile_id}/activate",
             post(routes_optimizer::activate_profile),
@@ -145,10 +139,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/agent/threads/{thread_id}",
             patch(routes_agent::patch_thread).delete(routes_agent::delete_thread),
-        )
-        .route(
-            "/agent/threads/{thread_id}/link-session",
-            post(routes_agent::link_session),
         )
         .route(
             "/agent/threads/{thread_id}/messages",

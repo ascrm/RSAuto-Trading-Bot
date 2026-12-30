@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   ChevronDown,
@@ -315,6 +316,26 @@ export function BacktestResultWorkspace({
 
   const metrics = result.metrics;
   const totalFriction = metrics.totalFees + metrics.slippageLoss;
+  const netProfit = metrics.finalEquity - metrics.initialUsdt;
+  const riskHints: string[] = [];
+  if (metrics.tradeCount < 15) {
+    riskHints.push(
+      `成交仅 ${metrics.tradeCount} 笔，样本偏少，建议拉长回测周期后再评估`
+    );
+  }
+  if (Math.abs(metrics.maxDrawdownPct) > 25) {
+    riskHints.push(
+      `最大回撤达 ${Math.abs(metrics.maxDrawdownPct).toFixed(1)}%，波动偏大，建议收紧止损或降仓`
+    );
+  }
+  if (
+    (netProfit > 0 && totalFriction > netProfit * 0.5) ||
+    (netProfit <= 0 && metrics.initialUsdt > 0 && totalFriction > metrics.initialUsdt * 0.05)
+  ) {
+    riskHints.push(
+      `手续费和滑点磨损较高（${formatUsdt(totalFriction)} USDT），正在明显吞噬收益`
+    );
+  }
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -330,7 +351,7 @@ export function BacktestResultWorkspace({
           <KpiCard
             label="最大回撤"
             value={formatPct(-Math.abs(metrics.maxDrawdownPct), 2, false)}
-            sub={`夏普 ${metrics.sharpeRatio.toFixed(2)} · 索提诺 ${metrics.sortinoRatio.toFixed(2)}`}
+            sub={`最大连亏 ${metrics.maxConsecutiveLosses} 次`}
             valueClassName="text-down"
           />
           <KpiCard
@@ -339,17 +360,28 @@ export function BacktestResultWorkspace({
             sub={`${metrics.winTrades} 胜 / ${metrics.lossTrades} 负`}
           />
           <KpiCard
-            label="盈亏比 (PF)"
+            label="盈亏比"
             value={metrics.profitFactor.toFixed(2)}
-            sub={`最大连亏 ${metrics.maxConsecutiveLosses} 次`}
+            sub={`净盈亏 ${formatSignedUsdt(netProfit)} USDT`}
           />
           <KpiCard
             label="交易笔数"
             value={`${metrics.tradeCount} 笔`}
             sub={`总磨损 ${formatUsdt(totalFriction)} USDT`}
-            tooltip={`手续费 ${formatUsdt(metrics.totalFees, 4)} USDT · 滑点 ${formatUsdt(metrics.slippageLoss, 4)} USDT · 资金费 ${formatSignedUsdt(metrics.fundingPnl, 4)} USDT · 年化收益 ${formatPct(metrics.annualizedReturnPct)}`}
+            tooltip={`手续费 ${formatUsdt(metrics.totalFees, 4)} USDT · 滑点 ${formatUsdt(metrics.slippageLoss, 4)} USDT · 资金费 ${formatSignedUsdt(metrics.fundingPnl, 4)} USDT`}
           />
         </div>
+
+        {riskHints.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-warn/35 bg-warn/10 px-3 py-1.5 text-[11px] text-warn">
+            {riskHints.slice(0, 3).map((hint) => (
+              <span key={hint} className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-3 w-3 shrink-0" />
+                <span>{hint}</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
 
         <div className="overflow-hidden rounded-lg border border-line bg-panel">
           <div className="flex h-9 items-center justify-between border-b border-line bg-elevated px-3 text-xs">

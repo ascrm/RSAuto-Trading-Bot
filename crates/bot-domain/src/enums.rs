@@ -187,52 +187,6 @@ impl DriftLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum HoldoutStatus {
-    Sealed,
-    Unsealing,
-    Consumed,
-    ConsumedError,
-}
-
-impl HoldoutStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sealed => "SEALED",
-            Self::Unsealing => "UNSEALING",
-            Self::Consumed => "CONSUMED",
-            Self::ConsumedError => "CONSUMED_ERROR",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SessionStatus {
-    Running,
-    GatePassed,
-    GateFailed,
-    Canceled,
-    Failed,
-    Promoted,
-    HoldoutFailed,
-}
-
-impl SessionStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "RUNNING",
-            Self::GatePassed => "GATE_PASSED",
-            Self::GateFailed => "GATE_FAILED",
-            Self::Canceled => "CANCELED",
-            Self::Failed => "FAILED",
-            Self::Promoted => "PROMOTED",
-            Self::HoldoutFailed => "HOLDOUT_FAILED",
-        }
-    }
-}
-
 pub const STRATEGY_S1_ID: &str = "s1_donchian";
 pub const STRATEGY_S2_ID: &str = "s2_oi_funding";
 pub const STRATEGY_S2_BOTH_ID: &str = "s2_both";

@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
 import { Command } from "cmdk";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   Activity,
   BarChart3,
   BookOpen,
   Bot,
-  FlaskConical,
   PauseCircle,
   Search,
   Settings,
@@ -19,9 +18,8 @@ import { toast } from "sonner";
 import { controlStrategy, fetchMarketSymbols } from "@/api/endpoints";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { switchMockMode } from "@/services/switchMockMode";
-import { useAgentChatStore } from "@/stores/useAgentChatStore";
+import { useBacktestStore } from "@/stores/useBacktestStore";
 import { useMarketStore } from "@/stores/useMarketStore";
-import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import { useSystemStore } from "@/stores/useSystemStore";
 import { useWatchlistStore } from "@/stores/useWatchlistStore";
 import { normalizeBinanceSymbol } from "@/utils/format";
@@ -37,12 +35,10 @@ export function CommandMenu() {
   const mockMode = useSystemStore((s) => s.mockMode);
   const setKillOpen = useSystemStore((s) => s.setKillSwitchModalOpen);
   const setSymbolPickerOpen = useSystemStore((s) => s.setSymbolPickerOpen);
-  const setAgentOpen = useAgentChatStore((s) => s.setOpen);
   const groups = useWatchlistStore((s) => s.groups);
   const watchlist = useWatchlistStore((s) => s.items);
   const setActiveInstrument = useMarketStore((s) => s.setActiveInstrument);
   const navigate = useNavigate();
-  const location = useLocation();
   const [search, setSearch] = useState("");
 
   const symbolsQuery = useQuery({
@@ -189,18 +185,11 @@ export function CommandMenu() {
                 <Activity className="h-3.5 w-3.5 text-accent" /> 盘面终端
               </Command.Item>
               <Command.Item
-                value="回测 复盘 backtest"
+                value="回测 调优 优化 AI backtest"
                 onSelect={() => run(() => navigate("/backtest"))}
                 className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 aria-selected:bg-hover"
               >
-                <BarChart3 className="h-3.5 w-3.5 text-accent" /> 策略回测与复盘
-              </Command.Item>
-              <Command.Item
-                value="优化 AI 防过拟合 盲测 optimizer"
-                onSelect={() => run(() => navigate("/optimizer"))}
-                className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 aria-selected:bg-hover"
-              >
-                <FlaskConical className="h-3.5 w-3.5 text-accent" /> AI 防过拟合优化中心
+                <BarChart3 className="h-3.5 w-3.5 text-accent" /> 回测调优工作台
               </Command.Item>
               <Command.Item
                 value="账本 成交 records ledger"
@@ -220,19 +209,19 @@ export function CommandMenu() {
 
             <Command.Group heading="快捷指令" className="text-xs text-muted px-2 py-1">
               <Command.Item
-                value="ai agent 对话 审计 答疑 参数 chat"
+                value="ai agent 对话 调参 优化 chat"
                 onSelect={() =>
                   run(() => {
-                    if (location.pathname.startsWith("/optimizer")) {
-                      useOptimizerStore.getState().requestChatFocus();
-                    } else {
-                      setAgentOpen(true);
-                    }
+                    const bt = useBacktestStore.getState();
+                    bt.setRightPanelOpen(true);
+                    bt.setRightPanelTab("ai");
+                    bt.requestAiFocus();
+                    navigate("/backtest");
                   })
                 }
                 className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 aria-selected:bg-hover"
               >
-                <Bot className="h-3.5 w-3.5 text-accent-soft" /> 打开 AI 量化审计助手 (Ctrl+J)
+                <Bot className="h-3.5 w-3.5 text-accent-soft" /> 打开 AI 调参 (Ctrl+J)
               </Command.Item>
               <Command.Item
                 value="选币 自选 分组 管理 symbol picker"

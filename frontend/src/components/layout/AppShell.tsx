@@ -6,9 +6,7 @@ import {
   AlertTriangle,
   BarChart3,
   BookOpen,
-  Bot,
   Clock,
-  FlaskConical,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -22,18 +20,16 @@ import {
   fetchWatchlist,
   saveWatchlistGroups,
 } from "@/api/endpoints";
-import { AgentChatDrawer } from "@/components/agent/AgentChatDrawer";
 import { CommandMenu } from "@/components/layout/CommandMenu";
 import { KillSwitchModal } from "@/components/layout/KillSwitchModal";
-import { ConfirmActionDialog } from "@/components/optimizer/ConfirmActionDialog";
+import { ConfirmActionDialog } from "@/components/ui/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { eventBus } from "@/services/eventBus";
 import { switchMockMode } from "@/services/switchMockMode";
 import { wsClient } from "@/services/wsClient";
+import { useBacktestStore } from "@/stores/useBacktestStore";
 import { isUpstreamDegraded, useMarketStore } from "@/stores/useMarketStore";
-import { useAgentChatStore } from "@/stores/useAgentChatStore";
-import { useOptimizerStore } from "@/stores/useOptimizerStore";
 import { useSystemStore } from "@/stores/useSystemStore";
 import { useTradingStore } from "@/stores/useTradingStore";
 import { setWatchlistSyncHandler, useWatchlistStore } from "@/stores/useWatchlistStore";
@@ -43,8 +39,7 @@ import { formatStrategyName, formatTradingMode } from "@/utils/format";
 
 const NAV_ITEMS = [
   { to: "/terminal", label: "盘面", icon: Activity },
-  { to: "/backtest", label: "回测", icon: BarChart3 },
-  { to: "/optimizer", label: "优化", icon: FlaskConical },
+  { to: "/backtest", label: "回测调优", icon: BarChart3 },
   { to: "/records", label: "账本", icon: BookOpen },
   { to: "/settings", label: "设置", icon: Settings },
 ];
@@ -106,8 +101,6 @@ export function AppShell() {
   const setSymbolPickerOpen = useSystemStore((s) => s.setSymbolPickerOpen);
   const setCommandOpen = useSystemStore((s) => s.setCommandMenuOpen);
   const setKillOpen = useSystemStore((s) => s.setKillSwitchModalOpen);
-  const agentOpen = useAgentChatStore((s) => s.open);
-  const toggleAgentOpen = useAgentChatStore((s) => s.toggleOpen);
 
   const wsStatus = useMarketStore((s) => s.wsStatus);
   const latencyMs = useMarketStore((s) => s.latencyMs);
@@ -121,7 +114,6 @@ export function AppShell() {
   const haltReason = useTradingStore((s) => s.killSwitchState.haltReason);
   const isKillHalted = halted || dailyBreakerActive;
   const applySnapshot = useTradingStore((s) => s.applySnapshot);
-  const isOptimizerRoute = location.pathname.startsWith("/optimizer");
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
   const [resumingHalt, setResumingHalt] = useState(false);
 
@@ -188,7 +180,7 @@ export function AppShell() {
 
     wsClient.setOnReconnect(loadSnapshot);
     wsClient.start();
-    wsClient.subscribe(["account", "logs", "backtest", "optimizer"]);
+    wsClient.subscribe(["account", "logs", "backtest"]);
     loadSnapshot();
 
     const offAlert = eventBus.on("risk:alert", (alert) => {
@@ -216,22 +208,7 @@ export function AppShell() {
     const offReconnected = eventBus.on("ws:reconnected", () => {
       void queryClient.invalidateQueries({ queryKey: ["klines"] });
       void queryClient.invalidateQueries({ queryKey: ["records-summary"] });
-      void queryClient.invalidateQueries({ queryKey: ["optimizer-sessions"] });
-    });
-
-    const offOptProgress = eventBus.on("optimizer:progress", (p) => {
-      useOptimizerStore.getState().setLiveProgress(p);
-      if (p.status !== "RUNNING") {
-        void queryClient.invalidateQueries({ queryKey: ["optimizer-sessions"] });
-        void queryClient.invalidateQueries({ queryKey: ["optimizer-detail", p.sessionId] });
-        if (p.status === "GATE_PASSED") {
-          toast.success(`优化会话 ${p.sessionId} 已通过准入门禁，等待人工解封盲测`);
-        } else if (p.status === "PROMOTED") {
-          toast.success(`优化会话 ${p.sessionId} 盲测通过，已签发候选参数包`);
-        } else if (p.status === "FAILED") {
-          toast.error(`优化会话 ${p.sessionId} 失败：${p.stage}`);
-        }
-      }
+      void queryClient.invalidateQueries({ queryKey: ["optimizer-profiles"] });
     });
 
     const healthTimer = window.setInterval(() => {
@@ -244,14 +221,13 @@ export function AppShell() {
     return () => {
       offAlert();
       offReconnected();
-      offOptProgress();
       window.clearInterval(healthTimer);
-      wsClient.unsubscribe(["account", "logs", "backtest", "optimizer"]);
+      wsClient.unsubscribe(["account", "logs", "backtest"]);
       wsClient.stop();
     };
   }, [applySnapshot, queryClient, setHealth]);
 
-  // 全局快捷键：Ctrl/Cmd+K 打开命令面板；盘面 Ctrl/Cmd+P 或 / 打开选币；1-8 切周期
+  // 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+J 聚焦回测调优 AI 面板；盘面 Ctrl/Cmd+P 或 / 打开选币；1-8 切周期
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -261,10 +237,12 @@ export function AppShell() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (location.pathname.startsWith("/optimizer")) {
-          useOptimizerStore.getState().requestChatFocus();
-        } else {
-          toggleAgentOpen();
+        const bt = useBacktestStore.getState();
+        bt.setRightPanelOpen(true);
+        bt.setRightPanelTab("ai");
+        bt.requestAiFocus();
+        if (!location.pathname.startsWith("/backtest")) {
+          navigate("/backtest");
         }
         return;
       }
@@ -296,7 +274,7 @@ export function AppShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [location.pathname, setCommandOpen, setIntervalTf, setSymbolPickerOpen, toggleAgentOpen]);
+  }, [location.pathname, navigate, setCommandOpen, setIntervalTf, setSymbolPickerOpen]);
 
   const wsDotClass =
     wsStatus === "CONNECTED"
@@ -456,35 +434,6 @@ export function AppShell() {
             </div>
           </Tooltip>
 
-          <Tooltip
-            content={
-              isOptimizerRoute
-                ? "聚焦优化对话输入框 (Ctrl+J)"
-                : "AI 量化审计助手 (Ctrl+J)"
-            }
-            side="right"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (isOptimizerRoute) {
-                  useOptimizerStore.getState().requestChatFocus();
-                } else {
-                  toggleAgentOpen();
-                }
-              }}
-              aria-label="AI 量化审计助手"
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
-                agentOpen || isOptimizerRoute
-                  ? "border-accent bg-accent/20 text-accent-soft"
-                  : "border-line bg-elevated/60 text-muted hover:border-accent/50 hover:text-ink"
-              )}
-            >
-              <Bot className="h-4 w-4" />
-            </button>
-          </Tooltip>
-
           <Tooltip content="一键全平并停机" side="right">
             <button
               type="button"
@@ -600,11 +549,13 @@ export function AppShell() {
               size="xs"
               className="shrink-0"
               onClick={() => {
-                useOptimizerStore.getState().openDriftModal("drift");
-                navigate("/optimizer");
+                const bt = useBacktestStore.getState();
+                bt.setRightPanelOpen(true);
+                bt.setRightPanelTab("presets");
+                navigate("/backtest");
               }}
             >
-              查看退化监控
+              管理方案
             </Button>
           </div>
         ) : null}
@@ -631,7 +582,6 @@ export function AppShell() {
         loading={resumingHalt}
         onConfirm={() => void handleResumeHalt()}
       />
-      {!isOptimizerRoute ? <AgentChatDrawer /> : null}
     </div>
   );
 }

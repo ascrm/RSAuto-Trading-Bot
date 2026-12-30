@@ -6,7 +6,7 @@ use axum::http::{Method, Request, StatusCode};
 use bot_bus::{BusAdapter, InMemoryBus, PUB_RISK};
 use bot_core::{RiskState, S1Params};
 use bot_domain::config::{AppPaths, EnvSettings};
-use bot_domain::dto::{AccountBalanceDto, KLineBar, PositionDto};
+use bot_domain::dto::{AccountBalanceDto, PositionDto};
 use bot_domain::redact_text;
 use bot_engine::{
     verify_profile_signature, AlertNotifier, DriftBaseline, MarketState, OrderCoordinator,
@@ -18,9 +18,7 @@ use bot_exchange::{
     OrderResult, ProtectionResult,
 };
 use bot_optimizer::{
-    build_initial_s1_space, check_and_seal_holdout, sanitize_chat_context, AIOptimizationDecision,
-    HypothesisValidator, IncrementalUtf8Decoder, OptimizerOrchestrator, QuantChatAgent, SplitSpec,
-    StrategyProfileStore, VaultSealedMarketReader,
+    sanitize_chat_context, IncrementalUtf8Decoder, QuantChatAgent, StrategyProfileStore,
 };
 use bot_server::router::build_router;
 use bot_server::state::AppState;
@@ -81,21 +79,15 @@ async fn build_test_app_state(root: &TempDirGuard) -> AppState {
         BinanceRestClient::new("PAPER", None, BinanceRateLimiter::default()).unwrap(),
     )));
     let env_lock = engine.env.clone();
-    let optimizer = Arc::new(OptimizerOrchestrator::new(
-        repo.clone(),
-        market_store.clone(),
-        bus.clone(),
-        profiles.clone(),
-        rayon_pool.clone(),
-        env_lock.clone(),
-        rest_lock.clone(),
-    ));
     let drift_snap = Arc::new(RwLock::new(None));
     let chat_agent = Arc::new(QuantChatAgent::new(
         repo.clone(),
+        market_store.clone(),
         profiles.clone(),
         env_lock.clone(),
         engine.config.clone(),
+        rest_lock.clone(),
+        rayon_pool.clone(),
         drift_snap,
     ));
     let ws_hub = WsHub::new(bus.clone());
@@ -107,7 +99,6 @@ async fn build_test_app_state(root: &TempDirGuard) -> AppState {
         bus,
         rest: rest_lock,
         engine,
-        optimizer,
         chat_agent,
         profiles,
         rayon_pool,
@@ -655,107 +646,6 @@ async fn reg06_ws_hub_priority_queue_beats_ticker_flood() {
     assert_eq!(third["type"].as_str(), Some("TICKER_UPDATE"));
 }
 
-// 7. P0-06: Holdout Vault symmetric overlap, concurrent double unseal, zero 1-bar leak
-#[tokio::test]
-async fn reg07_holdout_vault_overlap_atomic_unseal_and_no_bar_leak() {
-    let tmp = TempDirGuard::new("rs_reg07");
-    let repo = SqliteRepository::connect_in_memory().await.unwrap();
-    let step = 3_600_000_i64;
-    let base = 1_700_000_000_000_i64 / step * step;
-
-    // 6-month run (180 days)
-    let end = base + 180 * 24 * step;
-    let spec_6m = SplitSpec::split(
-        "s1_donchian",
-        "1h",
-        &["ETHUSDT".to_string()],
-        base,
-        end,
-        0.25,
-        210,
-    )
-    .unwrap();
-    check_and_seal_holdout(&repo, "sess_6m", &spec_6m)
-        .await
-        .unwrap();
-
-    // Concurrent double unseal allows exactly 1 winner (moves status to UNSEALING)
-    let fp = spec_6m.dataset_fingerprint.clone();
-    let r1 = repo.clone();
-    let r2 = repo.clone();
-    let fp1 = fp.clone();
-    let fp2 = fp.clone();
-    let (w1, w2) = tokio::join!(
-        async move { r1.try_acquire_holdout_unseal(&fp1).await.unwrap() },
-        async move { r2.try_acquire_holdout_unseal(&fp2).await.unwrap() }
-    );
-    assert_eq!(
-        i32::from(w1) + i32::from(w2),
-        1,
-        "only 1 concurrent unseal may succeed"
-    );
-
-    // 24-month run ending at the SAME date -> symmetric overlap > 50% against UNSEALING 6m holdout MUST be rejected!
-    let start_24m = end - 720 * 24 * step;
-    let spec_24m = SplitSpec::split(
-        "s1_donchian",
-        "1h",
-        &["ETHUSDT".to_string()],
-        start_24m,
-        end,
-        0.25,
-        210,
-    )
-    .unwrap();
-    let err = check_and_seal_holdout(&repo, "sess_24m", &spec_24m)
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("重叠率"));
-
-    // Zero 1-bar leak: bar opening at dev_end_ms MUST be excluded from DEV reader
-    let market_store = MarketDataStore::new(tmp.0.join("market"));
-    let bars = vec![
-        KLineBar {
-            ts: spec_6m.dev_end_ms - 2 * step,
-            open: 100.0,
-            high: 101.0,
-            low: 99.0,
-            close: 100.5,
-            volume: 10.0,
-        },
-        KLineBar {
-            ts: spec_6m.dev_end_ms - step,
-            open: 100.5,
-            high: 102.0,
-            low: 100.0,
-            close: 101.5,
-            volume: 12.0,
-        },
-        KLineBar {
-            ts: spec_6m.dev_end_ms,
-            open: 101.5,
-            high: 103.0,
-            low: 101.0,
-            close: 102.5,
-            volume: 15.0,
-        },
-    ];
-    market_store
-        .write_klines("ETHUSDT", "1h", "futures", &bars)
-        .unwrap();
-    let dev_reader = VaultSealedMarketReader::dev(&market_store, spec_6m.dev_end_ms, step);
-    let dev_rows = dev_reader
-        .load_klines(
-            "ETHUSDT",
-            "1h",
-            spec_6m.dev_end_ms - 5 * step,
-            spec_6m.holdout_end_ms,
-        )
-        .unwrap();
-    assert_eq!(dev_rows.len(), 2);
-    assert!(dev_rows.iter().all(|b| b.ts + step <= spec_6m.dev_end_ms));
-}
-
 // 8. P0-07: Drift monitor isolates PAPER vs LIVE mode after rebuild
 #[tokio::test]
 async fn reg08_drift_monitor_mode_isolation_paper_vs_live() {
@@ -860,146 +750,6 @@ fn reg10_log_redaction_covers_all_sensitive_patterns() {
     }
 }
 
-// 11. HypothesisValidator 6-check anti-hallucination gate
-#[tokio::test]
-async fn reg11_hypothesis_validator_blocks_tampering_and_hallucinations() {
-    let repo = SqliteRepository::connect_in_memory().await.unwrap();
-    repo.create_opt_session(
-        "sess_val",
-        "s1_donchian",
-        "1h",
-        &["ETHUSDT".to_string()],
-        &json!({}),
-        "fp_val_001",
-        1000,
-        2000,
-        3000,
-        4,
-    )
-    .await
-    .unwrap();
-    repo.save_opt_trial(&json!({
-        "trialId": "trial_ok",
-        "sessionId": "sess_val",
-        "roundIndex": 0,
-        "trialKind": "SEARCH",
-        "params": {"adx_threshold": 20.0},
-        "isMetrics": {},
-        "oosMetrics": {"maxDrawdownPct": 11.5, "totalReturnPct": 14.2},
-        "costBreakdown": {},
-        "stress": {},
-        "regimeAttribution": {},
-        "symbolBreakdown": {},
-        "neighborhood": {},
-        "equityCurve": [],
-        "singleScore": 0.4,
-        "plateauScore": 0.35,
-        "compositeScore": 0.38,
-        "passedHardGate": true,
-        "rejectReasons": []
-    }))
-    .await
-    .unwrap();
-    repo.save_opt_trades(
-        "sess_val",
-        "trial_ok",
-        "oos",
-        &[json!({
-            "trade_id": "T_REAL_1",
-            "symbol": "ETHUSDT",
-            "side": "LONG",
-            "net_pnl": -12.5
-        })],
-    )
-    .await
-    .unwrap();
-
-    let space = build_initial_s1_space();
-    let base_decision = serde_json::from_value::<AIOptimizationDecision>(json!({
-        "round_id": 0,
-        "action": "REFINE_SEARCH_SPACE",
-        "diagnosis_summary": "样本外回撤受控但震荡市假突破较多，建议收紧ADX过滤下界。",
-        "overfitting_risk_score": 0.3,
-        "overfitting_signals": [],
-        "loss_attribution": [{
-            "root_cause": "震荡区间突破失败止损",
-            "affected_regime_or_symbol": "SIDEWAYS",
-            "loss_share_pct": 55.0,
-            "supporting_evidence_ids": ["E1", "E2"]
-        }],
-        "evidence_refs": [
-            {
-                "ref_id": "E1",
-                "ref_type": "OOS_METRIC",
-                "trial_id": "trial_ok",
-                "trade_id": null,
-                "metric_or_field": "maxDrawdownPct",
-                "observed_value": 11.5
-            },
-            {
-                "ref_id": "E2",
-                "ref_type": "TRADE_ID",
-                "trial_id": "trial_ok",
-                "trade_id": "T_REAL_1",
-                "metric_or_field": "net_pnl",
-                "observed_value": -12.5
-            }
-        ],
-        "search_space_adjustment": [{
-            "param_name": "adx_threshold",
-            "new_min": 18.0,
-            "new_max": 28.0,
-            "hypothesis": "提高ADX下界过滤低动量假突破",
-            "supporting_evidence_ids": ["E1"]
-        }],
-        "stop_reason": null
-    }))
-    .unwrap();
-
-    // Valid decision passes all 6 checks
-    assert!(
-        HypothesisValidator::validate(&repo, "sess_val", &base_decision, &space)
-            .await
-            .is_ok()
-    );
-
-    // Tampering risk key `leverage` rejected
-    let mut bad_risk = base_decision.clone();
-    bad_risk.search_space_adjustment[0].param_name = "leverage".to_string();
-    let errs = HypothesisValidator::validate(&repo, "sess_val", &bad_risk, &space)
-        .await
-        .unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("硬风控")));
-
-    // Hallucinated trade_id rejected
-    let mut bad_tid = base_decision.clone();
-    bad_tid.evidence_refs[1].trade_id = Some("T_FAKE_999".to_string());
-    let errs = HypothesisValidator::validate(&repo, "sess_val", &bad_tid, &space)
-        .await
-        .unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("T_FAKE_999")));
-
-    // Ungrounded observed_value rejected
-    let mut bad_val = base_decision.clone();
-    bad_val.evidence_refs[0].observed_value = json!(99.9);
-    let errs = HypothesisValidator::validate(&repo, "sess_val", &bad_val, &space)
-        .await
-        .unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("数值核验不一致")));
-
-    // Jump exceeding 60% of current range width [14, 32] (shift = 12 > 10.8) rejected
-    let mut bad_jump = base_decision.clone();
-    bad_jump.search_space_adjustment[0].new_min = 26.0;
-    bad_jump.search_space_adjustment[0].new_max = 32.0;
-    let errs = HypothesisValidator::validate(&repo, "sess_val", &bad_jump, &space)
-        .await
-        .unwrap_err();
-    assert!(
-        errs.iter().any(|e| e.contains("60%")),
-        "got errors: {errs:?}"
-    );
-}
-
 // 12. StrategyProfileStore HMAC tamper detection & single-ACTIVE enforcement
 #[tokio::test]
 async fn reg12_strategy_profile_hmac_tamper_and_single_active() {
@@ -1008,31 +758,33 @@ async fn reg12_strategy_profile_hmac_tamper_and_single_active() {
     let store = StrategyProfileStore::new(repo.clone(), tmp.0.clone());
 
     let p1 = store
-        .issue_candidate_profile(
+        .issue_direct_profile(
             "s1_donchian",
-            "sess_1",
-            "trial_1",
-            "fp_1",
             "1h",
-            &S1Params::default(),
+            "测试方案1",
+            &serde_json::to_value(S1Params::default()).unwrap(),
+            "manual",
+            "",
+            "",
+            "测试",
             &json!({"totalReturnPct": 12.0}),
-            &json!({"totalReturnPct": 8.0}),
-            &json!({}),
+            None,
             0.0005,
         )
         .await
         .unwrap();
     let p2 = store
-        .issue_candidate_profile(
+        .issue_direct_profile(
             "s1_donchian",
-            "sess_2",
-            "trial_2",
-            "fp_2",
             "1h",
-            &S1Params::default(),
+            "测试方案2",
+            &serde_json::to_value(S1Params::default()).unwrap(),
+            "manual",
+            "",
+            "",
+            "测试",
             &json!({"totalReturnPct": 15.0}),
-            &json!({"totalReturnPct": 10.0}),
-            &json!({}),
+            None,
             0.0005,
         )
         .await

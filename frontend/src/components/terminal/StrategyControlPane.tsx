@@ -1,4 +1,5 @@
-import { ShieldAlert } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ShieldAlert, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { controlStrategy } from "@/api/endpoints";
 import { getBacktestStrategyName } from "@/components/backtest/strategyMeta";
@@ -9,6 +10,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useTradingStore } from "@/stores/useTradingStore";
 
 export function StrategyControlPane({ isLocked }: { isLocked: boolean }) {
+  const navigate = useNavigate();
   const strategies = useTradingStore((s) => s.strategies);
   const killSwitch = useTradingStore((s) => s.killSwitchState);
   const anyRunning = strategies.some((s) => s.running);
@@ -72,24 +74,39 @@ export function StrategyControlPane({ isLocked }: { isLocked: boolean }) {
                   <span className="truncate text-xs font-medium text-ink">{displayName}</span>
                 </Tooltip>
                 {st.detail ? (
-                  <span className="truncate text-[11px] text-muted">{st.detail}</span>
+                  <Tooltip content={st.detail}>
+                    <span className="truncate text-[11px] text-accent-soft/90">
+                      {st.detail}
+                    </span>
+                  </Tooltip>
                 ) : null}
               </div>
-              <Switch
-                checked={st.enabled}
-                disabled={disableEnable}
-                aria-label={`切换 ${displayName}`}
-                onCheckedChange={(checked) => {
-                  void controlStrategy({
-                    action: checked ? "START" : "PAUSE",
-                    strategyId: st.id,
-                  })
-                    .then(() => toast.info(`${displayName} 已${checked ? "开启" : "暂停"}`))
-                    .catch((e: unknown) =>
-                      toast.error(e instanceof Error ? e.message : "切换失败")
-                    );
-                }}
-              />
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[10.5px] text-muted hover:text-ink"
+                  onClick={() => navigate("/backtest")}
+                >
+                  <SlidersHorizontal className="h-3 w-3" /> 调优
+                </Button>
+                <Switch
+                  checked={st.enabled}
+                  disabled={disableEnable}
+                  aria-label={`切换 ${displayName}`}
+                  onCheckedChange={(checked) => {
+                    void controlStrategy({
+                      action: checked ? "START" : "PAUSE",
+                      strategyId: st.id,
+                    })
+                      .then(() => toast.info(`${displayName} 已${checked ? "开启" : "暂停"}`))
+                      .catch((e: unknown) =>
+                        toast.error(e instanceof Error ? e.message : "切换失败")
+                      );
+                  }}
+                />
+              </div>
             </div>
           );
         })}

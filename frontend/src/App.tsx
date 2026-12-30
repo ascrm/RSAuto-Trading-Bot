@@ -10,9 +10,6 @@ const TerminalPage = lazy(() =>
 const BacktestPage = lazy(() =>
   import("@/pages/BacktestPage").then((m) => ({ default: m.BacktestPage }))
 );
-const OptimizerPage = lazy(() =>
-  import("@/pages/OptimizerPage").then((m) => ({ default: m.OptimizerPage }))
-);
 const RecordsPage = lazy(() =>
   import("@/pages/RecordsPage").then((m) => ({ default: m.RecordsPage }))
 );
@@ -63,11 +60,7 @@ export function App() {
             />
             <Route
               path="/optimizer"
-              element={
-                <Suspense fallback={<PageFallback />}>
-                  <OptimizerPage />
-                </Suspense>
-              }
+              element={<Navigate to="/backtest" replace />}
             />
             <Route
               path="/records"

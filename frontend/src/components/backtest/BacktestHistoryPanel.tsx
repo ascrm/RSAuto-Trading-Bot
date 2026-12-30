@@ -21,6 +21,7 @@ export interface BacktestHistoryPanelProps {
   activeRunId: string | null;
   isLoading: boolean;
   isError: boolean;
+  hideHeader?: boolean;
   onClose: () => void;
   onRetry: () => void;
   onSelectRun: (runId: string) => void;
@@ -33,6 +34,7 @@ export function BacktestHistoryPanel({
   activeRunId,
   isLoading,
   isError,
+  hideHeader = false,
   onClose,
   onRetry,
   onSelectRun,
@@ -75,25 +77,27 @@ export function BacktestHistoryPanel({
       aria-label="历史回测侧边栏"
       className="flex h-full w-full flex-col overflow-hidden bg-panel"
     >
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-3.5">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-ink">历史回测</span>
-          <span className="num rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted">
-            {items.length}
-          </span>
+      {!hideHeader ? (
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-3.5">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold text-ink">历史回测</span>
+            <span className="num rounded bg-elevated px-1.5 py-0.5 text-[11px] text-muted">
+              {items.length}
+            </span>
+          </div>
+          <Tooltip content="关闭历史栏">
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={onClose}
+              aria-label="关闭历史栏"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </Tooltip>
         </div>
-        <Tooltip content="关闭历史栏">
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            onClick={onClose}
-            aria-label="关闭历史栏"
-          >
-            <X className="h-4 w-4" />
-          </Button>
-        </Tooltip>
-      </div>
+      ) : null}
 
       <div className="shrink-0 space-y-2 border-b border-line px-3 py-2.5">
         <Input

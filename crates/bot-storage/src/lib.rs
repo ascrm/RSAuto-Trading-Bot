@@ -1,6 +1,5 @@
 pub mod legacy_migrate;
 pub mod market_store;
-pub mod opt_repo;
 pub mod sqlite_repo;
 
 pub use legacy_migrate::{migrate_legacy_db, MigrationReport};

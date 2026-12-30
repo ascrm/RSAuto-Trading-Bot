@@ -1,58 +1,46 @@
-import type {
-  S1FixedParamsOverride,
-  SearchSpaceDiffItem,
-  SearchSpaceOverride,
-  SessionOverrideDiffItem,
-  SessionRiskOverride,
-} from "@/types/optimizer";
-
 export interface AgentToolCallTrace {
   tool: string;
   args: Record<string, unknown>;
   resultBytes: number;
 }
 
-export interface OptimizerProposal {
-  proposalId: string;
+export interface ParamDiffItem {
+  param: string;
+  label: string;
+  currentVal: number;
+  newVal: number;
+}
+
+export interface ParamActionProposal {
+  actionId: string;
   title: string;
   rationale: string;
-  strategy: string;
+  strategy: "s1_donchian" | "s2_oi_funding" | string;
+  symbol: string;
+  market: "futures" | "spot" | string;
   timeframe: string;
-  symbols: string[];
-  lookbackMonths: number;
-  maxRounds: number;
-  trialsPerRound: number;
-  isDays: number;
-  oosDays: number;
-  embargoDays?: number;
-  minOosTrades: number;
-  enableShort: boolean;
-  initialUsdt: number;
-  searchSpaceOverride?: SearchSpaceOverride;
-  spaceDiffs?: SearchSpaceDiffItem[];
-  riskOverride?: SessionRiskOverride;
-  fixedParamsOverride?: S1FixedParamsOverride;
-  overrideDiffs?: SessionOverrideDiffItem[];
-  estimatedFolds: number;
-  devDays: number;
-  holdoutDays: number;
-  estimatedTrials: number;
+  days: number;
+  enableShort?: boolean;
+  enable2a?: boolean;
+  enable2b?: boolean;
+  params: Record<string, number>;
+  paramDiffs?: ParamDiffItem[];
+  riskOverrides?: Record<string, number | boolean> | null;
+  metrics?: Record<string, number> | null;
   createdAtTs: number;
 }
 
 export interface AgentMessageMetadata {
-  proposals?: OptimizerProposal[];
+  paramActions?: ParamActionProposal[];
   reasoning?: string;
   truncated?: boolean;
   error?: boolean;
-  cardType?: "session_launched" | "session_linked" | string;
-  sessionId?: string;
 }
 
 export interface AgentChatMessage {
   id: number;
   threadId: string;
-  role: "user" | "assistant" | "system_card" | string;
+  role: "user" | "assistant" | string;
   content: string;
   toolCalls: AgentToolCallTrace[];
   metadata?: AgentMessageMetadata;
@@ -70,10 +58,8 @@ export interface AgentChatThread {
 
 export interface AgentChatContext {
   route?: string;
-  sessionId?: string | null;
-  activeSessionId?: string | null;
-  linkedSessionIds?: string[];
   symbol?: string | null;
+  workbench?: Record<string, unknown>;
 }
 
 export interface AgentChatReply {
@@ -89,7 +75,7 @@ export type AgentStreamEvent =
       event: "tool_end";
       data: { callId: string; tool: string; args: Record<string, unknown>; resultBytes: number };
     }
-  | { event: "proposal"; data: { proposal: OptimizerProposal } }
+  | { event: "param_action"; data: { paramAction: ParamActionProposal } }
   | { event: "reasoning_delta"; data: { text: string } }
   | { event: "delta"; data: { text: string } }
   | { event: "done"; data: { threadId: string; assistantMessage: AgentChatMessage } }

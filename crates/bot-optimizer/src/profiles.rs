@@ -1,4 +1,3 @@
-use bot_core::S1Params;
 use bot_domain::error::{BotError, BotResult};
 use bot_engine::{canonical_json_bytes, verify_profile_signature};
 use bot_storage::{now_ms, SqliteRepository};
@@ -65,49 +64,19 @@ impl StrategyProfileStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn issue_candidate_profile(
+    pub async fn issue_direct_profile(
         &self,
         strategy: &str,
+        timeframe: &str,
+        name: &str,
+        params_json: &Value,
+        source: &str,
         session_id: &str,
         trial_id: &str,
-        dataset_fingerprint: &str,
-        timeframe: &str,
-        params: &S1Params,
-        oos_metrics: &Value,
-        holdout_metrics: &Value,
-        holdout_stress: &Value,
-        assumed_slippage_rate: f64,
-    ) -> BotResult<Value> {
-        self.issue_candidate_profile_with_risk(
-            strategy,
-            session_id,
-            trial_id,
-            dataset_fingerprint,
-            timeframe,
-            params,
-            oos_metrics,
-            holdout_metrics,
-            holdout_stress,
-            assumed_slippage_rate,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn issue_candidate_profile_with_risk(
-        &self,
-        strategy: &str,
-        session_id: &str,
-        trial_id: &str,
-        dataset_fingerprint: &str,
-        timeframe: &str,
-        params: &S1Params,
-        oos_metrics: &Value,
-        holdout_metrics: &Value,
-        holdout_stress: &Value,
-        assumed_slippage_rate: f64,
+        note: &str,
+        metrics: &Value,
         recommended_risk: Option<&Value>,
+        assumed_slippage_rate: f64,
     ) -> BotResult<Value> {
         let now_str = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let rand_hex = &Uuid::new_v4().simple().to_string()[..6];
@@ -117,6 +86,26 @@ impl StrategyProfileStore {
         } else {
             0.0005
         };
+        let display_name = {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                trimmed.chars().take(60).collect::<String>()
+            } else {
+                note.trim().chars().take(60).collect::<String>()
+            }
+        };
+        let mut holdout_summary = json!({
+            "name": display_name,
+            "source": source,
+            "note": note,
+            "metrics": metrics,
+            "stress": {},
+        });
+        if let Some(rr) = recommended_risk {
+            if let Some(hs) = holdout_summary.as_object_mut() {
+                hs.insert("recommendedRisk".to_string(), rr.clone());
+            }
+        }
         let mut prof = json!({
             "profileId": profile_id,
             "strategy": strategy,
@@ -124,30 +113,22 @@ impl StrategyProfileStore {
             "status": "CANDIDATE",
             "sessionId": session_id,
             "trialId": trial_id,
-            "datasetFingerprint": dataset_fingerprint,
-            "params": params,
+            "datasetFingerprint": format!("direct_{source}"),
+            "params": params_json,
             "oosBaseline": {
                 "timeframe": timeframe,
-                "expectancyR": oos_metrics["expectancyR"].as_f64().unwrap_or(0.0),
-                "stdR": oos_metrics["stdR"].as_f64().unwrap_or(1.0),
-                "profitFactor": oos_metrics["profitFactor"].as_f64().unwrap_or(1.0),
-                "winRatePct": oos_metrics["winRatePct"].as_f64().unwrap_or(0.0),
-                "maxConsecutiveLosses": oos_metrics["maxConsecutiveLosses"].as_i64().unwrap_or(5),
-                "oosMaxDrawdownPct": oos_metrics["maxDrawdownPct"].as_f64().unwrap_or(0.0),
+                "expectancyR": metrics["expectancyR"].as_f64().unwrap_or(0.10),
+                "stdR": metrics["stdR"].as_f64().unwrap_or(1.2),
+                "profitFactor": metrics["profitFactor"].as_f64().unwrap_or(1.1),
+                "winRatePct": metrics["winRatePct"].as_f64().unwrap_or(40.0),
+                "maxConsecutiveLosses": metrics["maxConsecutiveLosses"].as_i64().unwrap_or(6),
+                "oosMaxDrawdownPct": metrics["maxDrawdownPct"].as_f64().unwrap_or(0.0),
                 "assumedSlippageRate": eff_slip,
             },
-            "holdoutSummary": {
-                "metrics": holdout_metrics,
-                "stress": holdout_stress,
-            },
+            "holdoutSummary": holdout_summary,
             "createdAtTs": now_ms(),
             "activatedAtTs": Value::Null,
         });
-        if let Some(rr) = recommended_risk {
-            if let Some(obj) = prof.as_object_mut() {
-                obj.insert("recommendedRisk".to_string(), rr.clone());
-            }
-        }
         let sig = sign_profile(&prof, &self.data_dir)?;
         if let Some(obj) = prof.as_object_mut() {
             obj.insert("sha256".to_string(), json!(sig));
@@ -202,5 +183,24 @@ impl StrategyProfileStore {
         let strategy = prof["strategy"].as_str().unwrap_or("s1_donchian");
         self.repo.mark_profile_active(profile_id, strategy).await?;
         self.load_and_verify(profile_id).await
+    }
+
+    pub async fn delete_profile(&self, profile_id: &str) -> BotResult<bool> {
+        if !is_valid_profile_id(profile_id) {
+            return Err(BotError::bad_request(
+                "INVALID_PROFILE_ID",
+                "参数包 ID 格式非法",
+            ));
+        }
+        let Some(prof) = self.repo.get_strategy_profile(profile_id).await? else {
+            return Ok(false);
+        };
+        if prof["status"].as_str() == Some("ACTIVE") {
+            return Err(BotError::bad_request(
+                "PROFILE_ACTIVE",
+                "当前运行中的方案不能删除，请先切换到其他方案",
+            ));
+        }
+        self.repo.delete_strategy_profile(profile_id).await
     }
 }

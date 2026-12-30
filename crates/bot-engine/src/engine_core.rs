@@ -265,6 +265,7 @@ impl TradingEngine {
             last_published_account: Arc::new(RwLock::new((None, String::new()))),
         });
         engine.load_active_s1_profile().await;
+        engine.load_active_s2_profile().await;
         engine
     }
 
@@ -344,6 +345,14 @@ impl TradingEngine {
         self.s1_params.read().await.clone()
     }
 
+    pub async fn set_active_s2_params(&self, params: S2Params) {
+        *self.s2_params.write().await = params;
+    }
+
+    pub async fn active_s2_params(&self) -> S2Params {
+        self.s2_params.read().await.clone()
+    }
+
     pub async fn load_active_s1_profile(&self) {
         let cfg = self.current_config().await;
         let Some(pid) = cfg.active_s1_profile_id.filter(|s| !s.trim().is_empty()) else {
@@ -353,6 +362,26 @@ impl TradingEngine {
             warn!(profile_id = %pid, code, msg, "启动校验 S1 参数包失败，已禁用 S1");
             let mut c = self.config.write().await;
             c.enable_s1_donchian = false;
+            let _ = self
+                .bus
+                .publish(
+                    PUB_RISK,
+                    json!({"code": code, "level": "CRITICAL", "message": msg, "ts": now_ms()}),
+                )
+                .await;
+        }
+    }
+
+    pub async fn load_active_s2_profile(&self) {
+        let cfg = self.current_config().await;
+        let Some(pid) = cfg.active_s2_profile_id.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        if let Err((code, msg)) = self.activate_verified_profile(&pid).await {
+            warn!(profile_id = %pid, code, msg, "启动校验 S2 参数包失败，已禁用 S2");
+            let mut c = self.config.write().await;
+            c.enable_s2a_squeeze_long = false;
+            c.enable_s2b_exhaustion_short = false;
             let _ = self
                 .bus
                 .publish(
@@ -374,9 +403,16 @@ impl TradingEngine {
             .ok()
             .flatten()
             .ok_or(("PROFILE_INVALID", format!("参数包不存在: {profile_id}")))?;
+        let strat = prof["strategy"].as_str().unwrap_or("s1_donchian");
+        let is_s2 = strat.starts_with("s2");
         if !verify_profile_signature(&prof, &self.paths.data_dir) {
             let mut c = self.config.write().await;
-            c.enable_s1_donchian = false;
+            if is_s2 {
+                c.enable_s2a_squeeze_long = false;
+                c.enable_s2b_exhaustion_short = false;
+            } else {
+                c.enable_s1_donchian = false;
+            }
             drop(c);
             self.bus
                 .publish(
@@ -384,7 +420,11 @@ impl TradingEngine {
                     json!({
                         "code": "PROFILE_TAMPERED",
                         "level": "CRITICAL",
-                        "message": format!("参数包 {profile_id} 签名校验失败，已拒绝加载并停用 S1"),
+                        "message": if is_s2 {
+                            format!("参数包 {profile_id} 签名校验失败，已拒绝加载并停用 S2")
+                        } else {
+                            format!("参数包 {profile_id} 签名校验失败，已拒绝加载并停用 S1")
+                        },
                         "ts": now_ms(),
                     }),
                 )
@@ -393,6 +433,16 @@ impl TradingEngine {
                 "PROFILE_TAMPERED",
                 "参数包签名校验失败，可能已被篡改".to_string(),
             ));
+        }
+        if is_s2 {
+            let params: S2Params = serde_json::from_value(prof["params"].clone())
+                .map_err(|e| ("PROFILE_INVALID", format!("S2 参数格式无效: {e}")))?;
+            let tf = prof["oosBaseline"]["timeframe"]
+                .as_str()
+                .unwrap_or("15m")
+                .to_string();
+            self.set_active_s2_params(params).await;
+            return Ok(tf);
         }
         let params: S1Params = serde_json::from_value(prof["params"].clone())
             .map_err(|e| ("PROFILE_INVALID", format!("参数格式无效: {e}")))?;
@@ -504,6 +554,7 @@ impl TradingEngine {
 
             *self.config.write().await = new_cfg.clone();
             self.load_active_s1_profile().await;
+            self.load_active_s2_profile().await;
 
             // Restart MarketWS / UserDataWS / Reconciler
             let notifier = AlertNotifier::new(
@@ -803,13 +854,61 @@ impl TradingEngine {
         let running = self.is_running().await;
         let last_scan = self.scanner.last_scan_ts();
         let (items, tags, groups) = self.repo.load_watchlist().await.unwrap_or_default();
+        let (_, s1_tf) = self.active_s1_params().await;
+        let resolve_preset_name = |pid: &str| -> String {
+            let short = if pid.len() > 12 {
+                &pid[pid.len() - 6..]
+            } else {
+                pid
+            };
+            short.to_string()
+        };
+        let s1_preset_name = match cfg.active_s1_profile_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => match self.repo.get_strategy_profile(pid).await.ok().flatten() {
+                Some(prof) => prof["holdoutSummary"]["name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| prof["holdoutSummary"]["note"].as_str().filter(|s| !s.trim().is_empty()))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| resolve_preset_name(pid)),
+                None => resolve_preset_name(pid),
+            },
+            None => String::new(),
+        };
+        let s2_preset_name = match cfg.active_s2_profile_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => match self.repo.get_strategy_profile(pid).await.ok().flatten() {
+                Some(prof) => prof["holdoutSummary"]["name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| prof["holdoutSummary"]["note"].as_str().filter(|s| !s.trim().is_empty()))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| resolve_preset_name(pid)),
+                None => resolve_preset_name(pid),
+            },
+            None => String::new(),
+        };
+        let s1_detail = if s1_preset_name.is_empty() {
+            format!("默认参数 · {} 币种", cfg.s1_pool.len())
+        } else {
+            format!("方案：{} · {} | {} 币种", s1_preset_name, s1_tf, cfg.s1_pool.len())
+        };
+        let s2a_detail = if s2_preset_name.is_empty() {
+            "OI+放量轧空".to_string()
+        } else {
+            format!("方案：{s2_preset_name}")
+        };
+        let s2b_detail = if s2_preset_name.is_empty() {
+            "高波滞涨撤退".to_string()
+        } else {
+            format!("方案：{s2_preset_name}")
+        };
         let strategies = vec![
             StrategyStatusDto {
                 id: STRATEGY_S1_ID.to_string(),
                 name: STRATEGY_S1_NAME.to_string(),
                 enabled: cfg.enable_s1_donchian,
                 running: running && cfg.enable_s1_donchian,
-                detail: format!("Pool {} 币种", cfg.s1_pool.len()),
+                detail: s1_detail,
                 last_scan_ts: last_scan,
             },
             StrategyStatusDto {
@@ -817,7 +916,7 @@ impl TradingEngine {
                 name: STRATEGY_S2A_NAME.to_string(),
                 enabled: cfg.enable_s2a_squeeze_long,
                 running: running && cfg.enable_s2a_squeeze_long,
-                detail: "OI+放量轧空".to_string(),
+                detail: s2a_detail,
                 last_scan_ts: last_scan,
             },
             StrategyStatusDto {
@@ -825,7 +924,7 @@ impl TradingEngine {
                 name: STRATEGY_S2B_NAME.to_string(),
                 enabled: cfg.enable_s2b_exhaustion_short,
                 running: running && cfg.enable_s2b_exhaustion_short,
-                detail: "高波滞涨撤退".to_string(),
+                detail: s2b_detail,
                 last_scan_ts: last_scan,
             },
         ];

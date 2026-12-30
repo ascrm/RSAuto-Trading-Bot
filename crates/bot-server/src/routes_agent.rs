@@ -5,9 +5,7 @@ use axum::http::{header, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::Json;
-use bot_domain::dto::{
-    AgentChatRequest, CreateAgentThreadRequest, LinkSessionRequest, PatchAgentThreadRequest,
-};
+use bot_domain::dto::{AgentChatRequest, CreateAgentThreadRequest, PatchAgentThreadRequest};
 use bot_optimizer::sanitize_chat_context;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -98,29 +96,6 @@ pub async fn delete_thread(
 ) -> ApiResult<Json<Value>> {
     let deleted = state.repo.delete_chat_thread(&thread_id).await?;
     Ok(Json(json!({"deleted": deleted, "threadId": thread_id})))
-}
-
-// 41. POST /api/v1/agent/threads/{thread_id}/link-session
-pub async fn link_session(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    ValidJson(req): ValidJson<LinkSessionRequest>,
-) -> ApiResult<Json<Value>> {
-    let sid = req.session_id.trim();
-    if sid.is_empty() || sid.len() > 80 {
-        return Err(AppError::bad_request("INVALID_SESSION_ID", "会话 ID 无效"));
-    }
-    let (thread, card_msg) = state
-        .repo
-        .link_session_to_chat_thread(
-            &thread_id,
-            sid,
-            req.append_card,
-            &req.card_type,
-            &req.summary,
-        )
-        .await?;
-    Ok(Json(json!({"thread": thread, "cardMessage": card_msg})))
 }
 
 // 42. GET /api/v1/agent/threads/{thread_id}/messages

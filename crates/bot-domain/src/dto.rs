@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -848,180 +847,104 @@ pub struct SyncS2ArchiveResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchSpaceRangeDto {
-    pub min: f64,
-    pub max: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRiskOverrideDto {
-    #[serde(default)]
-    pub risk_per_trade_pct: Option<f64>,
-    #[serde(default)]
-    pub max_concurrent_positions: Option<usize>,
-}
-
-impl SessionRiskOverrideDto {
-    pub fn is_empty(&self) -> bool {
-        self.risk_per_trade_pct.is_none() && self.max_concurrent_positions.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct S1FixedParamsOverrideDto {
-    #[serde(default)]
-    pub dc_exit_period: Option<usize>,
-    #[serde(default)]
-    pub max_stretch_atr: Option<f64>,
-    #[serde(default)]
-    pub breakeven_r: Option<f64>,
-    #[serde(default)]
-    pub vol_multiplier: Option<f64>,
-}
-
-impl S1FixedParamsOverrideDto {
-    pub fn is_empty(&self) -> bool {
-        self.dc_exit_period.is_none()
-            && self.max_stretch_atr.is_none()
-            && self.breakeven_r.is_none()
-            && self.vol_multiplier.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct CreateOptimizerSessionRequest {
+pub struct MultiSymbolBacktestRequest {
     pub strategy: String,
-    pub symbols: Option<Vec<String>>,
+    pub symbols: Vec<String>,
+    pub market: String,
     pub timeframe: String,
-    pub lookback_months: u32,
-    pub max_rounds: u32,
-    pub trials_per_round: usize,
-    pub is_days: u32,
-    pub oos_days: u32,
-    pub embargo_days: u32,
-    pub min_oos_trades: usize,
-    pub enable_short: bool,
+    pub days: u32,
+    pub start_ts: Option<i64>,
+    pub end_ts: Option<i64>,
     pub initial_usdt: f64,
-    pub search_space_override: Option<HashMap<String, SearchSpaceRangeDto>>,
-    #[serde(default)]
-    pub risk_override: Option<SessionRiskOverrideDto>,
-    #[serde(default)]
-    pub fixed_params_override: Option<S1FixedParamsOverrideDto>,
-    pub thread_id: Option<String>,
+    pub fee_rate: Option<f64>,
+    pub slippage_rate: Option<f64>,
+    pub leverage: Option<i32>,
+    pub risk_per_trade_pct: Option<f64>,
+    pub max_notional_equity_ratio: Option<f64>,
+    pub enable_drawdown_guard: bool,
+    pub daily_max_loss_pct: Option<f64>,
+    pub max_drawdown_pct: Option<f64>,
+    pub short_funding_block_pct: f64,
+    pub enable_short: bool,
+    pub enable_2a: bool,
+    pub enable_2b: bool,
+    pub s1_params: Option<S1BacktestParamsDto>,
+    pub s2_params: Option<S2BacktestParamsDto>,
 }
 
-impl Default for CreateOptimizerSessionRequest {
+impl Default for MultiSymbolBacktestRequest {
     fn default() -> Self {
         Self {
             strategy: "s1_donchian".to_string(),
-            symbols: None,
+            symbols: Vec::new(),
+            market: "futures".to_string(),
             timeframe: "1h".to_string(),
-            lookback_months: 12,
-            max_rounds: 4,
-            trials_per_round: 24,
-            is_days: 90,
-            oos_days: 30,
-            embargo_days: 0,
-            min_oos_trades: 80,
-            enable_short: true,
+            days: 90,
+            start_ts: None,
+            end_ts: None,
             initial_usdt: 500.0,
-            search_space_override: None,
-            risk_override: None,
-            fixed_params_override: None,
-            thread_id: None,
+            fee_rate: None,
+            slippage_rate: None,
+            leverage: None,
+            risk_per_trade_pct: None,
+            max_notional_equity_ratio: None,
+            enable_drawdown_guard: true,
+            daily_max_loss_pct: None,
+            max_drawdown_pct: None,
+            short_funding_block_pct: -0.20,
+            enable_short: true,
+            enable_2a: true,
+            enable_2b: true,
+            s1_params: None,
+            s2_params: None,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateOptimizerSessionResponse {
-    pub session_id: String,
-    pub status: String,
-    pub dataset_fingerprint: String,
-    pub symbols: Vec<String>,
-    pub max_rounds: u32,
-    pub search_space: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OptimizerMetaResponseDto {
-    pub mode: String,
+pub struct ApplyDirectProfileRequest {
+    #[serde(default = "default_s1_strategy")]
     pub strategy: String,
-    pub supported_timeframes: Vec<String>,
-    pub tunable_param_specs: Value,
-    pub locked_risk_invariants: Value,
-    pub optimizer_capabilities: Value,
-    pub strategies_enabled: HashMap<String, bool>,
-    pub runtime_risk_config: Value,
-    pub active_s1_profile_id: String,
-    pub active_s1_profile_status: String,
-    pub active_s1_params: Value,
-    pub default_pool: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OptimizerSessionSummaryDto {
-    pub session_id: String,
-    pub strategy: String,
+    #[serde(default = "default_1h_tf")]
     pub timeframe: String,
-    pub symbols: Vec<String>,
-    pub status: String,
-    pub dataset_fingerprint: String,
-    pub dev_start_ms: i64,
-    pub dev_end_ms: i64,
-    pub holdout_end_ms: i64,
-    pub current_round: i64,
-    pub max_rounds: i64,
-    pub best_trial_id: String,
     #[serde(default)]
-    pub best_score: Option<f64>,
+    pub name: String,
     #[serde(default)]
-    pub gate_result: Value,
+    pub params: Value,
+    #[serde(default = "default_direct_source")]
+    pub source: String,
     #[serde(default)]
-    pub promoted_profile_id: String,
-    #[serde(default)]
-    pub error_message: String,
-    #[serde(default)]
-    pub live_progress: Option<Value>,
-    pub created_at_ts: i64,
-    pub updated_at_ts: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OptimizerSessionDetailDto {
-    #[serde(flatten)]
-    pub summary: OptimizerSessionSummaryDto,
-    pub config: Value,
-    pub rounds: Vec<Value>,
-    pub trials: Vec<Value>,
-    pub best_trial: Option<Value>,
-    pub wfa_folds: Vec<Value>,
-    pub worst_trades: Vec<Value>,
-    pub best_trades: Vec<Value>,
-    pub holdout_audit: Option<Value>,
-    pub active_s1_params: Value,
-    pub locked_risk_invariants: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CancelOptimizerSessionResponse {
-    pub canceled: bool,
     pub session_id: String,
+    #[serde(default)]
+    pub trial_id: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub metrics: Value,
+    #[serde(default)]
+    pub recommended_risk: Option<Value>,
+    #[serde(default)]
+    pub sync_risk_to_account: bool,
+    #[serde(default)]
+    pub risk_settings: Option<Value>,
+    #[serde(default = "default_true")]
+    pub activate_now: bool,
+    #[serde(default)]
+    pub confirm_live: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteOptimizerSessionResponse {
-    pub deleted: bool,
-    pub session_id: String,
+fn default_s1_strategy() -> String {
+    "s1_donchian".to_string()
+}
+
+fn default_1h_tf() -> String {
+    "1h".to_string()
+}
+
+fn default_direct_source() -> String {
+    "manual".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1043,18 +966,6 @@ pub struct StrategyProfileDto {
     pub created_at_ts: i64,
     #[serde(default)]
     pub activated_at_ts: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnsealHoldoutResponseDto {
-    pub session_id: String,
-    pub passed: bool,
-    pub reject_reasons: Vec<String>,
-    pub holdout_metrics: Value,
-    pub holdout_stress: Value,
-    pub holdout_equity: Vec<Value>,
-    pub profile: Option<StrategyProfileDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1127,22 +1038,6 @@ pub struct PatchAgentThreadRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkSessionRequest {
-    pub session_id: String,
-    #[serde(default = "default_true")]
-    pub append_card: bool,
-    #[serde(default = "default_card_type")]
-    pub card_type: String,
-    #[serde(default)]
-    pub summary: String,
-}
-
-fn default_card_type() -> String {
-    "session_linked".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentChatRequest {
     #[serde(default)]
     pub thread_id: Option<String>,
@@ -1172,13 +1067,6 @@ pub struct AgentChatMessageDto {
     pub metadata: Value,
     pub model: String,
     pub created_at_ts: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkSessionResponseDto {
-    pub thread: Option<AgentChatThreadDto>,
-    pub card_message: Option<AgentChatMessageDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

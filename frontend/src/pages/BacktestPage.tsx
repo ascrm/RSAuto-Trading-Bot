@@ -6,9 +6,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { LogicalRange, MouseEventParams, Time } from "lightweight-charts";
 import {
   AlertTriangle,
+  Layers,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Rocket,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -17,9 +20,16 @@ import {
   fetchBacktestDetail,
   fetchBacktestHistory,
   fetchBacktestStrategies,
+  fetchOptimizerMeta,
+  fetchStrategyProfiles,
   runBacktest,
   syncS2Archive,
 } from "@/api/endpoints";
+import {
+  ApplyPresetModal,
+  type ApplyPresetPayload,
+} from "@/components/backtest/ApplyPresetModal";
+import { BacktestAiPanel } from "@/components/backtest/BacktestAiPanel";
 import {
   BacktestConfigSidebar,
   type S1Timeframe,
@@ -28,7 +38,11 @@ import {
 import { BacktestHistoryPanel } from "@/components/backtest/BacktestHistoryPanel";
 import {
   RISK_FIELD_KEYS,
+  S1_ALL_SNAKE_KEYS,
+  S1_CORE_PARAM_KEYS,
   S1_FIELD_KEYS,
+  S2_ALL_SNAKE_KEYS,
+  S2_CORE_PARAM_KEYS,
   S2_FIELD_KEYS,
   backtestFormSchema,
   buildDefaultBacktestFormValues,
@@ -40,11 +54,13 @@ import {
   extractS2Params,
   type BacktestFormValues,
 } from "@/components/backtest/BacktestParamsSections";
+import { BacktestPresetsPanel } from "@/components/backtest/BacktestPresetsPanel";
 import {
   BacktestResultWorkspace,
   DEFAULT_BT_INDICATORS,
   type BacktestBottomTab,
 } from "@/components/backtest/BacktestResultWorkspace";
+import { MultiSymbolEvalModal } from "@/components/backtest/MultiSymbolEvalModal";
 import {
   getBacktestStrategyName,
   normalizeBacktestStrategyId,
@@ -58,19 +74,25 @@ import type {
   SyncedEquityChartHandle,
   SyncedEquityReplayState,
 } from "@/components/charts/SyncedEquityChart";
-import { ConfirmActionDialog } from "@/components/optimizer/ConfirmActionDialog";
+import { ConfirmActionDialog } from "@/components/ui/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import { PanelEdgeHandle } from "@/components/ui/resize-handle";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useResizableSidebars } from "@/hooks/useResizableSidebars";
 import { eventBus } from "@/services/eventBus";
-import { useBacktestStore } from "@/stores/useBacktestStore";
+import {
+  useBacktestStore,
+  type BacktestRightTab,
+} from "@/stores/useBacktestStore";
 import { useWatchlistStore } from "@/stores/useWatchlistStore";
+import type { ParamActionProposal } from "@/types/agent";
 import type {
+  BacktestConfig,
   BacktestHistoryItem,
   BacktestProgress,
 } from "@/types/backtest";
 import type { KLineInterval, MarketType } from "@/types/market";
+import type { StrategyProfile } from "@/types/optimizer";
 import { cn } from "@/utils/cn";
 import { INTERVAL_MS_MAP } from "@/utils/constants";
 import {
@@ -79,6 +101,11 @@ import {
   normalizeBinanceSymbol,
 } from "@/utils/format";
 import { toDec } from "@/utils/math";
+import {
+  mapSnakeS1ToBacktestParams,
+  mapSnakeS2ToBacktestParams,
+  resolveTargetFuturesSymbol,
+} from "@/utils/optimizerToBacktest";
 
 const S1_RANGE_DAYS: Record<"7d" | "30d" | "90d", number> = {
   "7d": 7,
@@ -87,9 +114,54 @@ const S1_RANGE_DAYS: Record<"7d" | "30d" | "90d", number> = {
 };
 
 const LEFT_BOUNDS = { defaultWidth: 320, minWidth: 250, maxWidth: 460 };
-const RIGHT_BOUNDS = { defaultWidth: 360, minWidth: 280, maxWidth: 560 };
+const RIGHT_BOUNDS = { defaultWidth: 380, minWidth: 300, maxWidth: 560 };
 const MIN_CENTER_WIDTH = 440;
-const NARROW_BREAKPOINT = 1040;
+const NARROW_BREAKPOINT = 1080;
+
+function resolveActiveDays(
+  values: BacktestFormValues,
+  s1RangeMode: S1RangeMode,
+  s2RangeMode: S2RangeMode
+): number {
+  const isS2 = values.strategy === "s2_oi_funding";
+  const calcCustom = () => {
+    if (!values.startDate || !values.endDate) return isS2 ? 14 : 30;
+    const s = new Date(`${values.startDate}T00:00:00`).getTime();
+    const e = new Date(`${values.endDate}T23:59:59.999`).getTime();
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return isS2 ? 14 : 30;
+    return Math.max(2, Math.min(isS2 ? 180 : 365, Math.ceil((e - s) / 86_400_000)));
+  };
+  if (isS2) {
+    return s2RangeMode === "custom" ? calcCustom() : Number(s2RangeMode) || values.days || 14;
+  }
+  if (s1RangeMode === "7d" || s1RangeMode === "30d" || s1RangeMode === "90d") {
+    return S1_RANGE_DAYS[s1RangeMode];
+  }
+  if (s1RangeMode === "custom") return calcCustom();
+  const stepMs = INTERVAL_MS_MAP[values.timeframe] || 3_600_000;
+  return Math.max(7, Math.min(365, Math.round((values.limit * stepMs) / 86_400_000)));
+}
+
+function toS1RangeModeFromDays(days: number): S1RangeMode {
+  if (days <= 10) return "7d";
+  if (days <= 45) return "30d";
+  return "90d";
+}
+
+function toS2RangeModeFromDays(days: number): S2RangeMode {
+  if (
+    days === 3 ||
+    days === 7 ||
+    days === 14 ||
+    days === 28 ||
+    days === 60 ||
+    days === 90 ||
+    days === 180
+  ) {
+    return String(days) as S2RangeMode;
+  }
+  return "14";
+}
 
 export function BacktestPage() {
   const navigate = useNavigate();
@@ -104,6 +176,10 @@ export function BacktestPage() {
   const advancedOpen = useBacktestStore((s) => s.advancedOpen);
   const strategyParamsOpen = useBacktestStore((s) => s.strategyParamsOpen);
   const panelCollapsed = useBacktestStore((s) => s.panelCollapsed);
+  const rightPanelOpen = useBacktestStore((s) => s.rightPanelOpen);
+  const rightPanelTab = useBacktestStore((s) => s.rightPanelTab);
+  const unlockedS1Params = useBacktestStore((s) => s.unlockedS1Params);
+  const unlockedS2Params = useBacktestStore((s) => s.unlockedS2Params);
   const s1RangeMode = useBacktestStore((s) => s.s1RangeMode);
   const s2RangeMode = useBacktestStore((s) => s.s2RangeMode);
   const storedStartDate = useBacktestStore((s) => s.startDate);
@@ -118,12 +194,17 @@ export function BacktestPage() {
   const setAdvancedOpen = useBacktestStore((s) => s.setAdvancedOpen);
   const setStrategyParamsOpen = useBacktestStore((s) => s.setStrategyParamsOpen);
   const setPanelCollapsed = useBacktestStore((s) => s.setPanelCollapsed);
+  const setRightPanelOpen = useBacktestStore((s) => s.setRightPanelOpen);
+  const setRightPanelTab = useBacktestStore((s) => s.setRightPanelTab);
+  const toggleParamUnlock = useBacktestStore((s) => s.toggleParamUnlock);
+  const setUnlockedParams = useBacktestStore((s) => s.setUnlockedParams);
   const setRangeDraft = useBacktestStore((s) => s.setRangeDraft);
   const clearPendingApply = useBacktestStore((s) => s.clearPendingApply);
 
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<BacktestHistoryItem | null>(null);
   const [deletingHistory, setDeletingHistory] = useState(false);
+  const [multiEvalOpen, setMultiEvalOpen] = useState(false);
+  const [applyPresetPayload, setApplyPresetPayload] = useState<ApplyPresetPayload | null>(null);
   const [bottomTab, setBottomTab] = useState<BacktestBottomTab>("trades");
   const [isRunning, setIsRunning] = useState(false);
   const [syncingArchive, setSyncingArchive] = useState(false);
@@ -158,7 +239,7 @@ export function BacktestPage() {
     resetPanelWidth,
   } = useResizableSidebars({
     leftOpen: !panelCollapsed,
-    rightOpen: historyOpen,
+    rightOpen: rightPanelOpen,
     onAutoCollapseLeft: handleAutoCollapseLeft,
     leftStorageKey: "quant_bt_left_width",
     rightStorageKey: "quant_bt_right_width",
@@ -183,6 +264,20 @@ export function BacktestPage() {
     queryFn: fetchBacktestHistory,
   });
 
+  const profilesQuery = useQuery({
+    queryKey: ["optimizer-profiles"],
+    queryFn: fetchStrategyProfiles,
+    staleTime: 30_000,
+  });
+
+  const optMetaQuery = useQuery({
+    queryKey: ["optimizer-meta"],
+    queryFn: fetchOptimizerMeta,
+    staleTime: 60_000,
+  });
+  const runtimeMode = String(optMetaQuery.data?.mode ?? "PAPER").toUpperCase();
+  const isLiveMode = runtimeMode === "LIVE";
+
   const form = useForm<BacktestFormValues>({
     resolver: zodResolver(backtestFormSchema),
     defaultValues: {
@@ -205,6 +300,34 @@ export function BacktestPage() {
   const watchStartDate = allValues.startDate ?? "";
   const isS2 = watchStrategy === "s2_oi_funding";
   const isSpot = !isS2 && watchMarket === "spot";
+  const unlockedParams = isS2 ? unlockedS2Params : unlockedS1Params;
+  const allSnakeKeys = isS2 ? S2_ALL_SNAKE_KEYS : S1_ALL_SNAKE_KEYS;
+
+  const activeDays = useMemo(
+    () => resolveActiveDays(allValues, s1RangeMode, s2RangeMode),
+    [allValues, s1RangeMode, s2RangeMode]
+  );
+
+  const handleToggleParamLock = useCallback(
+    (key: string) => {
+      toggleParamUnlock(isS2 ? "s2" : "s1", key);
+    },
+    [isS2, toggleParamUnlock]
+  );
+
+  const handleApplyLockPreset = useCallback(
+    (preset: "core" | "all" | "none") => {
+      const target = isS2 ? "s2" : "s1";
+      if (preset === "core") {
+        setUnlockedParams(target, isS2 ? S2_CORE_PARAM_KEYS : S1_CORE_PARAM_KEYS);
+      } else if (preset === "all") {
+        setUnlockedParams(target, isS2 ? S2_ALL_SNAKE_KEYS : S1_ALL_SNAKE_KEYS);
+      } else {
+        setUnlockedParams(target, []);
+      }
+    },
+    [isS2, setUnlockedParams]
+  );
 
   const syncArchiveDays = useMemo<number | null>(() => {
     if (!isS2) return null;
@@ -407,8 +530,8 @@ export function BacktestPage() {
     return () => {
       kChart.timeScale().unsubscribeVisibleLogicalRangeChange(onKRange);
       eChart.timeScale().unsubscribeVisibleLogicalRangeChange(onERange);
-      kChart.unsubscribeCrosshairMove(onKCrosshair);
-      eChart.unsubscribeCrosshairMove(onECrosshair);
+      kChart.subscribeCrosshairMove(onKCrosshair);
+      eChart.subscribeCrosshairMove(onECrosshair);
     };
   }, [klineHandle, equityHandle, eqBySec, klineCloseBySec]);
 
@@ -545,7 +668,6 @@ export function BacktestPage() {
     ]
   );
 
-  // 响应从优化界面一键应用并自动触发回测
   useEffect(() => {
     if (!pendingApply) return;
     if (lastHandledApplyNonceRef.current === pendingApply.nonce) return;
@@ -554,6 +676,7 @@ export function BacktestPage() {
     const req = pendingApply;
     clearPendingApply();
 
+    const isS2Apply = req.config.strategy === "s2_oi_funding";
     const nextValues = buildDefaultBacktestFormValues(
       req.config,
       req.startDate,
@@ -564,6 +687,7 @@ export function BacktestPage() {
     setLastConfig(req.config);
     setRangeDraft({
       s1RangeMode: req.s1RangeMode,
+      s2RangeMode: req.s2RangeMode ?? "14",
       startDate: req.startDate,
       endDate: req.endDate,
     });
@@ -571,12 +695,15 @@ export function BacktestPage() {
 
     toast.info(
       req.autoRun
-        ? `已载入 ${req.config.symbol ?? ""} 优化参数并开始回测`
-        : `已载入 ${req.config.symbol ?? ""} 优化参数`
+        ? `已载入 ${req.config.symbol ?? ""} 参数并开始回测`
+        : `已载入 ${req.config.symbol ?? ""} 参数`
     );
 
     if (req.autoRun) {
-      void executeBacktest(nextValues, { s1RangeMode: req.s1RangeMode });
+      void executeBacktest(nextValues, {
+        s1RangeMode: req.s1RangeMode,
+        s2RangeMode: isS2Apply ? (req.s2RangeMode ?? "14") : undefined,
+      });
     }
   }, [
     pendingApply,
@@ -662,6 +789,270 @@ export function BacktestPage() {
       }
     },
     [setResult, setSelectedTrade]
+  );
+
+  const buildCurrentBacktestConfig = useCallback((): Partial<BacktestConfig> => {
+    const vals = form.getValues();
+    const strat = vals.strategy === "s2_oi_funding" ? "s2_oi_funding" : "s1_donchian";
+    const effMarket: MarketType = strat === "s2_oi_funding" ? "futures" : vals.market;
+    const isSpotCur = effMarket === "spot";
+    return {
+      strategy: strat,
+      symbol: normalizeBinanceSymbol(vals.symbol),
+      market: effMarket,
+      timeframe: vals.timeframe,
+      days: resolveActiveDays(vals, s1RangeMode, s2RangeMode),
+      initialUsdt: vals.initialUsdt,
+      feeRate: toDec(vals.feeRatePct).div(100).toNumber(),
+      slippageRate: toDec(vals.slippageRatePct).div(100).toNumber(),
+      leverage: isSpotCur ? 1 : vals.leverage,
+      riskPerTradePct: vals.riskPerTradePct,
+      maxNotionalEquityRatio: isSpotCur
+        ? Math.min(vals.maxNotionalEquityRatio, 1.0)
+        : vals.maxNotionalEquityRatio,
+      enableDrawdownGuard: vals.enableDrawdownGuard,
+      dailyMaxLossPct: vals.dailyMaxLossPct,
+      maxDrawdownPct: vals.maxDrawdownPct,
+      shortFundingBlockPct: vals.shortFundingBlockPct,
+      enableShort: isSpotCur ? false : vals.enableShort,
+      enable2a: vals.enable2a,
+      enable2b: vals.enable2b,
+      ...(strat === "s2_oi_funding"
+        ? { s2Params: extractS2Params(vals) }
+        : { s1Params: extractS1Params(vals) }),
+    };
+  }, [form, s1RangeMode, s2RangeMode]);
+
+  const handleOpenHeaderApplyModal = () => {
+    const vals = form.getValues();
+    const strat: "s1_donchian" | "s2_oi_funding" =
+      vals.strategy === "s2_oi_funding" ? "s2_oi_funding" : "s1_donchian";
+    const params =
+      strat === "s2_oi_funding" ? extractS2Params(vals) : extractS1Params(vals);
+    const shortCoin = normalizeBinanceSymbol(vals.symbol).replace("USDT", "") || "策略";
+    setApplyPresetPayload({
+      strategy: strat,
+      timeframe: vals.timeframe,
+      symbol: normalizeBinanceSymbol(vals.symbol),
+      suggestedName: `${shortCoin}-${vals.timeframe}-${strat === "s2_oi_funding" ? "资金异动" : "顺势调优"}`,
+      source: "backtest_direct",
+      note: `${vals.symbol} ${vals.timeframe} 工作台方案`,
+      params: params as unknown as Record<string, number>,
+      metrics: result?.metrics
+        ? (result.metrics as unknown as Record<string, unknown>)
+        : undefined,
+      riskSettings: {
+        leverage: vals.leverage,
+        riskPerTradePct: vals.riskPerTradePct,
+        maxNotionalEquityRatio: vals.maxNotionalEquityRatio,
+        dailyMaxLossPct: vals.dailyMaxLossPct,
+        maxDrawdownPct: vals.maxDrawdownPct,
+        enableShort: vals.enableShort,
+        enable2a: vals.enable2a,
+        enable2b: vals.enable2b,
+      },
+    });
+  };
+
+  const handleOpenActionApplyModal = useCallback(
+    (action: ParamActionProposal) => {
+      const vals = form.getValues();
+      const strat: "s1_donchian" | "s2_oi_funding" =
+        action.strategy === "s2_oi_funding" ? "s2_oi_funding" : "s1_donchian";
+      const ro = action.riskOverrides ?? {};
+      setApplyPresetPayload({
+        strategy: strat,
+        timeframe: action.timeframe || vals.timeframe,
+        symbol: action.symbol,
+        suggestedName: action.title,
+        source: "agent_tuned",
+        note: action.rationale || action.title,
+        params: action.params,
+        metrics: action.metrics ? { ...action.metrics } : undefined,
+        riskSettings: {
+          leverage: typeof ro.leverage === "number" ? ro.leverage : vals.leverage,
+          riskPerTradePct:
+            typeof ro.riskPerTradePct === "number"
+              ? ro.riskPerTradePct
+              : vals.riskPerTradePct,
+          maxNotionalEquityRatio: vals.maxNotionalEquityRatio,
+          dailyMaxLossPct: vals.dailyMaxLossPct,
+          maxDrawdownPct:
+            typeof ro.maxDrawdownPct === "number"
+              ? ro.maxDrawdownPct
+              : vals.maxDrawdownPct,
+          enableShort: action.enableShort ?? vals.enableShort,
+          enable2a: action.enable2a ?? vals.enable2a,
+          enable2b: action.enable2b ?? vals.enable2b,
+        },
+      });
+    },
+    [form]
+  );
+
+  const handlePreviewActionInChart = useCallback(
+    (action: ParamActionProposal) => {
+      const cur = form.getValues();
+      const isS2Act = action.strategy === "s2_oi_funding";
+      const targetStrat: BacktestStrategyId = isS2Act ? "s2_oi_funding" : "s1_donchian";
+      const effMarket: MarketType = isS2Act
+        ? "futures"
+        : action.market === "spot"
+          ? "spot"
+          : "futures";
+      const resolved =
+        effMarket === "futures"
+          ? resolveTargetFuturesSymbol([action.symbol], action.symbol)
+          : { symbol: normalizeBinanceSymbol(action.symbol), autoAdded: false };
+      if (resolved.autoAdded) {
+        toast.info(`已将 ${resolved.symbol} 加入默认永续自选`);
+      }
+
+      const tfRaw = action.timeframe;
+      const nextTf: BacktestFormValues["timeframe"] = isS2Act
+        ? tfRaw === "5m" || tfRaw === "15m" || tfRaw === "1h" || tfRaw === "4h"
+          ? tfRaw
+          : "15m"
+        : tfRaw === "15m" || tfRaw === "1h" || tfRaw === "4h" || tfRaw === "1d"
+          ? tfRaw
+          : "1h";
+
+      const ro = action.riskOverrides ?? {};
+      const nextCfg: Partial<BacktestConfig> = {
+        ...buildCurrentBacktestConfig(),
+        strategy: targetStrat,
+        symbol: resolved.symbol,
+        market: effMarket,
+        timeframe: nextTf,
+        days: action.days || cur.days,
+        enableShort: action.enableShort ?? cur.enableShort,
+        enable2a: action.enable2a ?? cur.enable2a,
+        enable2b: action.enable2b ?? cur.enable2b,
+        leverage: typeof ro.leverage === "number" ? ro.leverage : cur.leverage,
+        riskPerTradePct:
+          typeof ro.riskPerTradePct === "number"
+            ? ro.riskPerTradePct
+            : cur.riskPerTradePct,
+        maxDrawdownPct:
+          typeof ro.maxDrawdownPct === "number"
+            ? ro.maxDrawdownPct
+            : cur.maxDrawdownPct,
+        ...(isS2Act
+          ? {
+              s2Params: {
+                ...extractS2Params(cur),
+                ...mapSnakeS2ToBacktestParams(action.params),
+              },
+            }
+          : {
+              s1Params: {
+                ...extractS1Params(cur),
+                ...mapSnakeS1ToBacktestParams(action.params),
+              },
+            }),
+      };
+
+      const nextValues = buildDefaultBacktestFormValues(nextCfg, "", "");
+      const nextS1Mode = toS1RangeModeFromDays(action.days || 30);
+      const nextS2Mode = toS2RangeModeFromDays(action.days || 14);
+      form.reset(nextValues);
+      setFormDraft(nextValues);
+      setRangeDraft({
+        s1RangeMode: nextS1Mode,
+        s2RangeMode: nextS2Mode,
+        startDate: "",
+        endDate: "",
+      });
+      setStrategyParamsOpen(true);
+      toast.info(`正在主图预览「${action.title}」…`);
+      void executeBacktest(nextValues, {
+        s1RangeMode: nextS1Mode,
+        s2RangeMode: nextS2Mode,
+      });
+    },
+    [
+      buildCurrentBacktestConfig,
+      executeBacktest,
+      form,
+      setFormDraft,
+      setRangeDraft,
+      setStrategyParamsOpen,
+    ]
+  );
+
+  const handlePreviewProfileInChart = useCallback(
+    (profile: StrategyProfile) => {
+      const cur = form.getValues();
+      const isS2Prof = profile.strategy.startsWith("s2");
+      const targetStrat: BacktestStrategyId = isS2Prof ? "s2_oi_funding" : "s1_donchian";
+      const tfRaw = profile.oosBaseline?.timeframe;
+      const nextTf: BacktestFormValues["timeframe"] = isS2Prof
+        ? tfRaw === "5m" || tfRaw === "15m" || tfRaw === "1h" || tfRaw === "4h"
+          ? tfRaw
+          : "15m"
+        : tfRaw === "15m" || tfRaw === "1h" || tfRaw === "4h" || tfRaw === "1d"
+          ? tfRaw
+          : "1h";
+      const curSym = normalizeBinanceSymbol(cur.symbol);
+      const targetSym =
+        curSym ||
+        normalizeBinanceSymbol(
+          watchlist.find((i) => i.market === "futures")?.symbol ?? "ETHUSDT"
+        );
+      const nextCfg: Partial<BacktestConfig> = {
+        ...buildCurrentBacktestConfig(),
+        strategy: targetStrat,
+        symbol: targetSym,
+        market: "futures",
+        timeframe: nextTf,
+        ...(isS2Prof
+          ? {
+              s2Params: {
+                ...extractS2Params(cur),
+                ...mapSnakeS2ToBacktestParams(profile.params),
+              },
+            }
+          : {
+              s1Params: {
+                ...extractS1Params(cur),
+                ...mapSnakeS1ToBacktestParams(profile.params),
+              },
+            }),
+      };
+      const nextValues = buildDefaultBacktestFormValues(nextCfg, "", "");
+      form.reset(nextValues);
+      setFormDraft(nextValues);
+      setStrategyParamsOpen(true);
+      const title =
+        profile.holdoutSummary?.name?.trim() ||
+        profile.holdoutSummary?.note?.trim() ||
+        profile.profileId.slice(-6);
+      toast.info(`正在主图预览方案「${title}」…`);
+      void executeBacktest(nextValues);
+    },
+    [
+      buildCurrentBacktestConfig,
+      executeBacktest,
+      form,
+      setFormDraft,
+      setStrategyParamsOpen,
+      watchlist,
+    ]
+  );
+
+  const handleSelectMultiSymbol = useCallback(
+    (sym: string) => {
+      const resolved = resolveTargetFuturesSymbol([sym], sym);
+      if (resolved.autoAdded) {
+        toast.info(`已将 ${resolved.symbol} 加入默认永续自选`);
+      }
+      form.setValue("symbol", resolved.symbol, { shouldValidate: true });
+      form.setValue("market", "futures", { shouldValidate: true });
+      const nextValues = form.getValues();
+      setFormDraft(nextValues);
+      void executeBacktest(nextValues);
+    },
+    [executeBacktest, form, setFormDraft]
   );
 
   const handleConfirmDeleteHistory = async () => {
@@ -785,6 +1176,76 @@ export function BacktestPage() {
     equityHandle?.chart.timeScale().fitContent();
   }, [klineHandle, equityHandle]);
 
+  const workbenchContext = useMemo<Record<string, unknown>>(() => {
+    const worstLosses = result?.trades
+      ? result.trades
+          .filter((t) => typeof t.pnl === "number" && t.pnl < 0)
+          .sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))
+          .slice(0, 5)
+          .map((t) => ({
+            time: t.time,
+            side: t.side,
+            pnl: t.pnl,
+            reason: t.reason,
+          }))
+      : [];
+
+    const ctx: Record<string, unknown> = {
+      strategy: allValues.strategy,
+      symbol: normalizeBinanceSymbol(allValues.symbol),
+      market: isS2 ? "futures" : allValues.market,
+      timeframe: allValues.timeframe,
+      days: activeDays,
+      initialUsdt: allValues.initialUsdt,
+      enableShort: isSpot ? false : allValues.enableShort,
+      enable2a: allValues.enable2a,
+      enable2b: allValues.enable2b,
+      riskParams: {
+        leverage: isSpot ? 1 : allValues.leverage,
+        riskPerTradePct: allValues.riskPerTradePct,
+        maxNotionalEquityRatio: allValues.maxNotionalEquityRatio,
+        feeRate: toDec(allValues.feeRatePct).div(100).toNumber(),
+        slippageRate: toDec(allValues.slippageRatePct).div(100).toNumber(),
+        maxDrawdownPct: allValues.maxDrawdownPct,
+        enableDrawdownGuard: allValues.enableDrawdownGuard,
+      },
+      currentParams: isS2 ? extractS2Params(allValues) : extractS1Params(allValues),
+      unlockedParams,
+    };
+
+    if (result?.metrics) {
+      ctx.latestResult = {
+        totalReturnPct: result.metrics.totalReturnPct,
+        buyAndHoldPct: result.metrics.buyAndHoldPct,
+        maxDrawdownPct: result.metrics.maxDrawdownPct,
+        winRatePct: result.metrics.winRatePct,
+        profitFactor: result.metrics.profitFactor,
+        tradeCount: result.metrics.tradeCount,
+        totalFees: result.metrics.totalFees,
+        slippageLoss: result.metrics.slippageLoss,
+        worstLosses,
+      };
+    }
+    return ctx;
+  }, [allValues, activeDays, isS2, isSpot, result, unlockedParams]);
+
+  const unlockedCount = useMemo(() => {
+    const s = new Set(unlockedParams);
+    return allSnakeKeys.filter((k) => s.has(k)).length;
+  }, [allSnakeKeys, unlockedParams]);
+
+  const contextSummary = `${normalizeBinanceSymbol(allValues.symbol) || "--"} · ${allValues.timeframe} · ${activeDays}d · AI 可调 ${unlockedCount}/${allSnakeKeys.length}`;
+
+  const defaultMultiSymbols = useMemo(() => {
+    const cur = normalizeBinanceSymbol(allValues.symbol);
+    const futures = watchlist
+      .filter((i) => i.market === "futures")
+      .map((i) => normalizeBinanceSymbol(i.symbol))
+      .filter((s) => s.endsWith("USDT"));
+    const merged = Array.from(new Set([cur, ...futures].filter((s) => s.endsWith("USDT"))));
+    return merged.slice(0, 8);
+  }, [allValues.symbol, watchlist]);
+
   const metrics = result?.metrics;
   const headerRangeLabel = useMemo(() => {
     if (!result || !metrics) return "";
@@ -805,7 +1266,14 @@ export function BacktestPage() {
   const chartInterval = ((result?.config.timeframe as KLineInterval | undefined) ??
     form.getValues("timeframe")) as KLineInterval;
   const historyItems = historyQuery.data ?? [];
+  const profileItems = profilesQuery.data ?? [];
   const recentThree = historyItems.slice(0, 3);
+
+  const rightTabs: Array<{ id: BacktestRightTab; label: string; count?: number }> = [
+    { id: "ai", label: "AI 调参" },
+    { id: "history", label: "历史", count: historyItems.length },
+    { id: "presets", label: "方案", count: profileItems.length },
+  ];
 
   return (
     <div
@@ -846,6 +1314,9 @@ export function BacktestPage() {
           strategiesError={strategiesQuery.isError}
           advancedOpen={advancedOpen}
           strategyParamsOpen={strategyParamsOpen}
+          unlockedParams={unlockedParams}
+          onToggleParamLock={handleToggleParamLock}
+          onApplyLockPreset={handleApplyLockPreset}
           onRetryStrategies={() => void strategiesQuery.refetch()}
           onCollapse={() => setPanelCollapsed(true)}
           onSubmit={handleSubmit}
@@ -887,7 +1358,7 @@ export function BacktestPage() {
                   aria-label="展开参数栏"
                   onClick={() => {
                     if (containerWidth > 0 && containerWidth < NARROW_BREAKPOINT) {
-                      setHistoryOpen(false);
+                      setRightPanelOpen(false);
                     }
                     setPanelCollapsed(false);
                   }}
@@ -930,38 +1401,68 @@ export function BacktestPage() {
                 ) : null}
               </div>
             ) : (
-              <span className="text-sm font-semibold text-ink">策略回测</span>
+              <span className="text-sm font-semibold text-ink">回测调优</span>
             )}
           </div>
 
-          <Tooltip content={historyOpen ? "关闭历史回测栏" : "打开历史回测栏"}>
-            <button
-              type="button"
-              onClick={() => {
-                if (!historyOpen && containerWidth > 0 && containerWidth < NARROW_BREAKPOINT) {
-                  setPanelCollapsed(true);
-                }
-                setHistoryOpen((o) => !o);
-              }}
-              aria-label={historyOpen ? "关闭历史回测栏" : "打开历史回测栏"}
-              className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
-                historyOpen
-                  ? "border-accent/50 bg-accent/15 text-accent-soft"
-                  : "border-line bg-elevated/60 text-ink hover:border-line-strong"
-              )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Tooltip content="用当前参数横测多个永续币种">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => setMultiEvalOpen(true)}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">多币种验算</span>
+              </Button>
+            </Tooltip>
+
+            <Tooltip
+              content={
+                isLiveMode
+                  ? "保存并启用当前参数到实盘（需确认）"
+                  : "保存命名方案并启用到模拟盘"
+              }
             >
-              {historyOpen ? (
-                <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="hidden sm:inline">历史</span>
-              <span className="num rounded bg-control/80 px-1 py-0 text-[10.5px] text-muted">
-                {historyItems.length}
-              </span>
-            </button>
-          </Tooltip>
+              <Button
+                type="button"
+                size="xs"
+                variant={isLiveMode ? "warn" : "default"}
+                onClick={handleOpenHeaderApplyModal}
+              >
+                <Rocket className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {isLiveMode ? "启用到实盘" : "启用到模拟盘"}
+                </span>
+              </Button>
+            </Tooltip>
+
+            <Tooltip content={rightPanelOpen ? "收起右侧面板" : "展开右侧面板"}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!rightPanelOpen && containerWidth > 0 && containerWidth < NARROW_BREAKPOINT) {
+                    setPanelCollapsed(true);
+                  }
+                  setRightPanelOpen(!rightPanelOpen);
+                }}
+                aria-label={rightPanelOpen ? "收起右侧面板" : "展开右侧面板"}
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-xs transition-colors",
+                  rightPanelOpen
+                    ? "border-accent/50 bg-accent/15 text-accent-soft"
+                    : "border-line bg-elevated/60 text-ink hover:border-line-strong"
+                )}
+              >
+                {rightPanelOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
+                )}
+              </button>
+            </Tooltip>
+          </div>
         </header>
 
         <BacktestResultWorkspace
@@ -999,43 +1500,120 @@ export function BacktestPage() {
         />
       </main>
 
-      {historyOpen ? (
+      {rightPanelOpen ? (
         <PanelEdgeHandle
           side="right"
           active={resizingSide === "right"}
-          ariaLabel="调整右侧历史栏宽度"
+          ariaLabel="调整右侧面板宽度"
           onPointerDown={(e) => startResize("right", e)}
           onDoubleClick={() => resetPanelWidth("right")}
         />
       ) : null}
 
-      {/* 右侧可拖拽历史回测栏 */}
+      {/* 右侧可拖拽三标签面板：AI 调参 / 历史 / 方案 */}
       <div
-        aria-hidden={!historyOpen}
-        inert={!historyOpen}
-        style={{ width: historyOpen ? effectiveRightWidth : 0 }}
+        aria-hidden={!rightPanelOpen}
+        inert={!rightPanelOpen}
+        style={{ width: rightPanelOpen ? effectiveRightWidth : 0 }}
         className={cn(
           "relative flex h-full shrink-0 overflow-hidden bg-panel",
-          historyOpen
+          rightPanelOpen
             ? "border-l border-line opacity-100"
             : "pointer-events-none border-l-0 opacity-0",
           resizingSide === null && "transition-[width,opacity] duration-200 ease-out"
         )}
       >
-        <div style={{ width: effectiveRightWidth }} className="h-full shrink-0">
-          <BacktestHistoryPanel
-            items={historyItems}
-            activeRunId={result?.runId ?? null}
-            isLoading={historyQuery.isLoading}
-            isError={historyQuery.isError}
-            onClose={() => setHistoryOpen(false)}
-            onRetry={() => void historyQuery.refetch()}
-            onSelectRun={(runId) => void handleLoadHistory(runId)}
-            onPrefillConfig={handlePrefillConfig}
-            onRequestDelete={(item) => setPendingDeleteItem(item)}
-          />
+        <div
+          style={{ width: effectiveRightWidth }}
+          className="flex h-full shrink-0 flex-col overflow-hidden"
+        >
+          <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2">
+            <div className="flex items-center gap-0.5">
+              {rightTabs.map((tab) => {
+                const active = rightPanelTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setRightPanelTab(tab.id)}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors",
+                      active
+                        ? "bg-accent/15 text-accent-soft"
+                        : "text-muted hover:bg-hover/60 hover:text-ink"
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined ? (
+                      <span className="num rounded bg-control/80 px-1 py-0 text-[10px] text-muted">
+                        {tab.count}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            <Tooltip content="收起面板">
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                onClick={() => setRightPanelOpen(false)}
+                aria-label="收起面板"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {rightPanelTab === "ai" ? (
+              <BacktestAiPanel
+                workbenchContext={workbenchContext}
+                contextSummary={contextSummary}
+                runtimeMode={runtimeMode}
+                runtimeRiskConfig={optMetaQuery.data?.runtimeRiskConfig}
+                onPreviewInChart={handlePreviewActionInChart}
+                onOpenApplyModal={handleOpenActionApplyModal}
+              />
+            ) : rightPanelTab === "history" ? (
+              <BacktestHistoryPanel
+                hideHeader
+                items={historyItems}
+                activeRunId={result?.runId ?? null}
+                isLoading={historyQuery.isLoading}
+                isError={historyQuery.isError}
+                onClose={() => setRightPanelOpen(false)}
+                onRetry={() => void historyQuery.refetch()}
+                onSelectRun={(runId) => void handleLoadHistory(runId)}
+                onPrefillConfig={handlePrefillConfig}
+                onRequestDelete={(item) => setPendingDeleteItem(item)}
+              />
+            ) : (
+              <BacktestPresetsPanel
+                runtimeMode={runtimeMode}
+                onPreviewProfile={handlePreviewProfileInChart}
+              />
+            )}
+          </div>
         </div>
       </div>
+
+      <MultiSymbolEvalModal
+        open={multiEvalOpen}
+        onOpenChange={setMultiEvalOpen}
+        baseConfig={buildCurrentBacktestConfig()}
+        days={activeDays}
+        initialSymbols={defaultMultiSymbols}
+        onSelectSymbol={handleSelectMultiSymbol}
+      />
+
+      <ApplyPresetModal
+        open={applyPresetPayload !== null}
+        onOpenChange={(o) => !o && setApplyPresetPayload(null)}
+        payload={applyPresetPayload}
+        runtimeMode={runtimeMode}
+      />
 
       <ConfirmActionDialog
         open={pendingDeleteItem !== null}

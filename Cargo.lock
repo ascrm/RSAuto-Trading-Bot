@@ -644,33 +644,21 @@ dependencies = [
 name = "bot-optimizer"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "bot-bus",
  "bot-core",
  "bot-domain",
  "bot-engine",
  "bot-exchange",
  "bot-storage",
- "bytes",
  "chrono",
- "dashmap",
  "futures-util",
  "hex",
  "hmac",
- "rand 0.8.8",
- "rand_chacha 0.3.1",
  "rayon",
- "regex",
  "reqwest",
- "rust_decimal",
- "rust_decimal_macros",
  "serde",
  "serde_json",
  "sha2",
- "thiserror 2.0.27",
  "tokio",
- "tracing",
- "url",
  "uuid",
 ]
 

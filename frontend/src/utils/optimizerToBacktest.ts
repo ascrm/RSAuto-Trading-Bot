@@ -3,22 +3,15 @@ import {
   DEFAULT_WATCHLIST_GROUP_ID,
   useWatchlistStore,
 } from "@/stores/useWatchlistStore";
+import type { ParamActionProposal } from "@/types/agent";
 import type {
   BacktestConfig,
   S1BacktestParams,
+  S2BacktestParams,
 } from "@/types/backtest";
+import type { S2RangeMode } from "@/components/backtest/strategyMeta";
 import type { KLineInterval } from "@/types/market";
-import type {
-  OptimizerSessionDetail,
-  StrategyProfile,
-} from "@/types/optimizer";
 import { normalizeBinanceSymbol } from "@/utils/format";
-
-export function formatYmd(ts: number): string {
-  const d = new Date(ts);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
 
 export function mapSnakeS1ToBacktestParams(
   raw: Record<string, number | undefined>
@@ -48,6 +41,48 @@ export function mapSnakeS1ToBacktestParams(
   setIfFinite("trailingAtrMult", raw.trailing_atr_mult);
   setIfFinite("cooldownHours", raw.cooldown_hours);
   return out;
+}
+
+export function mapSnakeS2ToBacktestParams(
+  raw: Record<string, number | undefined>
+): Partial<S2BacktestParams> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const camel = k.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+    out[camel] = v;
+  }
+  return out as Partial<S2BacktestParams>;
+}
+
+function normalizeS1Timeframe(raw: string | undefined): KLineInterval {
+  if (raw === "15m" || raw === "1h" || raw === "4h" || raw === "1d") return raw;
+  return "1h";
+}
+
+function normalizeS2Timeframe(raw: string | undefined): KLineInterval {
+  if (raw === "5m" || raw === "15m" || raw === "1h" || raw === "4h") return raw;
+  return "15m";
+}
+
+function toS2RangeMode(days: number | undefined): S2RangeMode {
+  if (
+    days === 3 ||
+    days === 7 ||
+    days === 14 ||
+    days === 28 ||
+    days === 60 ||
+    days === 90 ||
+    days === 180
+  ) {
+    return String(days) as S2RangeMode;
+  }
+  return "14";
+}
+
+function toFiniteNumber(val: unknown): number | undefined {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  return undefined;
 }
 
 export function resolveTargetFuturesSymbol(
@@ -83,172 +118,58 @@ export function resolveTargetFuturesSymbol(
   return { symbol: chosen, autoAdded: added };
 }
 
-function normalizeS1Timeframe(raw: string | undefined): KLineInterval {
-  if (raw === "15m" || raw === "1h" || raw === "4h" || raw === "1d") return raw;
-  return "1h";
-}
-
-function toFiniteNumber(val: unknown): number | undefined {
-  if (typeof val === "number" && Number.isFinite(val)) return val;
-  return undefined;
-}
-
-function normalizeShortFundingPct(val: unknown): number | undefined {
-  const num = toFiniteNumber(val);
-  if (num === undefined) return undefined;
-  return Math.abs(num) < 0.1 ? Number((num * 100).toFixed(4)) : num;
-}
-
 export interface ApplyToBacktestResult {
   ok: boolean;
   symbol?: string;
   autoAdded?: boolean;
 }
 
-export function applyOptimizerSessionToBacktest(
-  detail: OptimizerSessionDetail,
-  runtimeRiskConfig?: Record<string, number>,
-  preferredSymbol?: string
+export function applyParamActionToBacktest(
+  action: ParamActionProposal,
+  runtimeRiskConfig?: Record<string, number>
 ): ApplyToBacktestResult {
-  if (!detail.bestTrial?.params) {
+  if (!action.params || Object.keys(action.params).length === 0) {
     return { ok: false };
   }
-
-  const cfg = (detail.config ?? {}) as Record<string, unknown>;
-  const baseS1 = (cfg.baseS1Params ?? {}) as Record<string, number | undefined>;
-  const fixedOv = (cfg.fixedParamsOverride ?? {}) as Record<string, number | undefined>;
-  const mergedSnake: Record<string, number | undefined> = {
-    ...(detail.activeS1Params ?? {}),
-    ...baseS1,
-    ...fixedOv,
-    ...detail.bestTrial.params,
-  };
-  const s1Params = mapSnakeS1ToBacktestParams(mergedSnake);
-
-  const riskOv = (cfg.riskOverride ?? {}) as Record<string, unknown>;
-  const locked = (cfg.lockedRisk ?? detail.lockedRiskInvariants ?? {}) as Record<
-    string,
-    unknown
-  >;
-
-  const rankedSymbols: string[] = [];
-  const breakdown = detail.bestTrial.symbolBreakdown;
-  if (breakdown && Object.keys(breakdown).length > 0) {
-    const sorted = Object.entries(breakdown).sort((a, b) => {
-      const activeDiff = (b[1].trades > 0 ? 1 : 0) - (a[1].trades > 0 ? 1 : 0);
-      if (activeDiff !== 0) return activeDiff;
-      return b[1].netPnl - a[1].netPnl;
-    });
-    for (const [sym] of sorted) rankedSymbols.push(sym);
-  }
-  for (const sym of detail.symbols ?? []) {
-    if (!rankedSymbols.includes(sym)) rankedSymbols.push(sym);
-  }
-
-  const { symbol, autoAdded } = resolveTargetFuturesSymbol(rankedSymbols, preferredSymbol);
-
-  const endMs =
-    detail.holdoutAudit?.status === "CONSUMED" && detail.holdoutEndMs > detail.devStartMs
-      ? detail.holdoutEndMs
-      : detail.devEndMs;
-  const hasValidRange = detail.devStartMs > 0 && endMs > detail.devStartMs;
+  const isS2 = action.strategy === "s2_oi_funding";
+  const { symbol, autoAdded } = resolveTargetFuturesSymbol([action.symbol], action.symbol);
+  const ro = (action.riskOverrides ?? {}) as Record<string, unknown>;
+  const days = Math.max(3, Math.round(action.days || (isS2 ? 14 : 90)));
 
   const config: Partial<BacktestConfig> = {
-    strategy: "s1_donchian",
+    strategy: isS2 ? "s2_oi_funding" : "s1_donchian",
     symbol,
-    market: "futures",
-    timeframe: normalizeS1Timeframe(detail.timeframe),
-    initialUsdt: toFiniteNumber(cfg.initialUsdt) ?? 500,
-    enableShort: cfg.enableShort !== false,
-    leverage:
-      toFiniteNumber(runtimeRiskConfig?.leverage) ??
-      toFiniteNumber(locked.leverage),
-    riskPerTradePct:
-      toFiniteNumber(riskOv.riskPerTradePct) ??
-      toFiniteNumber(runtimeRiskConfig?.riskPerTradePct),
-    maxNotionalEquityRatio:
-      toFiniteNumber(runtimeRiskConfig?.maxNotionalEquityRatio) ??
-      toFiniteNumber(locked.maxNotionalEquityRatio),
-    feeRate:
-      toFiniteNumber(runtimeRiskConfig?.feeRate) ??
-      toFiniteNumber(locked.minFeeRate),
-    slippageRate:
-      toFiniteNumber(runtimeRiskConfig?.slippageRate) ??
-      toFiniteNumber(locked.minSlippageRate),
-    dailyMaxLossPct:
-      toFiniteNumber(runtimeRiskConfig?.dailyMaxLossPct) ??
-      toFiniteNumber(locked.dailyMaxLossPct),
-    maxDrawdownPct:
-      toFiniteNumber(runtimeRiskConfig?.maxDrawdownPct) ??
-      toFiniteNumber(locked.maxDrawdownPct),
-    shortFundingBlockPct: normalizeShortFundingPct(locked.shortFundingBlockRate),
-    enableDrawdownGuard: true,
-    s1Params,
-  };
-
-  useBacktestStore.getState().queueApplyAndRun({
-    config,
-    s1RangeMode: hasValidRange ? "custom" : "90d",
-    startDate: hasValidRange ? formatYmd(detail.devStartMs) : "",
-    endDate: hasValidRange ? formatYmd(endMs) : "",
-    autoRun: true,
-    sourceLabel: detail.sessionId,
-  });
-
-  return { ok: true, symbol, autoAdded };
-}
-
-export function applyProfileToBacktest(
-  profile: StrategyProfile,
-  runtimeRiskConfig?: Record<string, number>,
-  defaultPool?: string[],
-  preferredSymbol?: string
-): ApplyToBacktestResult {
-  if (!profile.params || Object.keys(profile.params).length === 0) {
-    return { ok: false };
-  }
-
-  const s1Params = mapSnakeS1ToBacktestParams(profile.params);
-  const rec = profile.recommendedRisk;
-  const { symbol, autoAdded } = resolveTargetFuturesSymbol(
-    defaultPool ?? ["ETHUSDT"],
-    preferredSymbol
-  );
-
-  const config: Partial<BacktestConfig> = {
-    strategy: "s1_donchian",
-    symbol,
-    market: "futures",
-    timeframe: normalizeS1Timeframe(profile.oosBaseline?.timeframe),
+    market: isS2 ? "futures" : action.market === "spot" ? "spot" : "futures",
+    timeframe: isS2
+      ? normalizeS2Timeframe(action.timeframe)
+      : normalizeS1Timeframe(action.timeframe),
+    days,
     initialUsdt: 500,
-    enableShort: true,
+    enableShort: action.enableShort !== false,
+    enable2a: action.enable2a !== false,
+    enable2b: action.enable2b !== false,
     leverage:
-      toFiniteNumber(rec?.leverage) ?? toFiniteNumber(runtimeRiskConfig?.leverage),
+      toFiniteNumber(ro.leverage) ?? toFiniteNumber(runtimeRiskConfig?.leverage),
     riskPerTradePct:
-      toFiniteNumber(rec?.riskPerTradePct) ??
+      toFiniteNumber(ro.riskPerTradePct) ??
       toFiniteNumber(runtimeRiskConfig?.riskPerTradePct),
-    maxNotionalEquityRatio:
-      toFiniteNumber(rec?.maxNotionalEquityRatio) ??
-      toFiniteNumber(runtimeRiskConfig?.maxNotionalEquityRatio),
     maxDrawdownPct:
-      toFiniteNumber(rec?.maxDrawdownPct) ??
+      toFiniteNumber(ro.maxDrawdownPct) ??
       toFiniteNumber(runtimeRiskConfig?.maxDrawdownPct),
-    dailyMaxLossPct: toFiniteNumber(runtimeRiskConfig?.dailyMaxLossPct),
-    feeRate: toFiniteNumber(runtimeRiskConfig?.feeRate),
-    slippageRate:
-      toFiniteNumber(profile.oosBaseline?.assumedSlippageRate) ??
-      toFiniteNumber(runtimeRiskConfig?.slippageRate),
-    enableDrawdownGuard: true,
-    s1Params,
+    enableDrawdownGuard:
+      typeof ro.enableDrawdownGuard === "boolean" ? ro.enableDrawdownGuard : true,
+    s1Params: isS2 ? undefined : mapSnakeS1ToBacktestParams(action.params),
+    s2Params: isS2 ? mapSnakeS2ToBacktestParams(action.params) : undefined,
   };
 
   useBacktestStore.getState().queueApplyAndRun({
     config,
-    s1RangeMode: "90d",
+    s1RangeMode: days <= 7 ? "7d" : days <= 30 ? "30d" : "90d",
+    s2RangeMode: toS2RangeMode(days),
     startDate: "",
     endDate: "",
     autoRun: true,
-    sourceLabel: profile.profileId,
+    sourceLabel: action.title,
   });
 
   return { ok: true, symbol, autoAdded };

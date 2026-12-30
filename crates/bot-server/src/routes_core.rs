@@ -1,4 +1,6 @@
-use crate::backtest_runner::{backtest_strategies_meta, run_backtest_request};
+use crate::backtest_runner::{
+    backtest_strategies_meta, run_backtest_request, run_multi_symbol_backtest,
+};
 use crate::error::{ApiResult, AppError, ValidJson, ValidQuery};
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -10,8 +12,8 @@ use bot_domain::config::{
     WatchlistGroupRecord, WatchlistItemRecord, WatchlistSymbolRefRecord, WatchlistTagRecord,
 };
 use bot_domain::dto::{
-    BacktestRunRequest, ClosePositionRequest, PlaceOrderRequest, SettingsUpdateRequest,
-    StrategyControlRequest, SyncS2ArchiveRequest, UpdateProtectionRequest,
+    BacktestRunRequest, ClosePositionRequest, MultiSymbolBacktestRequest, PlaceOrderRequest,
+    SettingsUpdateRequest, StrategyControlRequest, SyncS2ArchiveRequest, UpdateProtectionRequest,
     WatchlistStateUpdateRequest,
 };
 use bot_domain::enums::RunMode;
@@ -494,6 +496,15 @@ pub async fn post_backtest_run(
     Ok(Json(res))
 }
 
+// 15b. POST /api/v1/backtest/multi-eval
+pub async fn post_backtest_multi_eval(
+    State(state): State<AppState>,
+    ValidJson(req): ValidJson<MultiSymbolBacktestRequest>,
+) -> ApiResult<Json<Value>> {
+    let res = run_multi_symbol_backtest(state, req).await?;
+    Ok(Json(res))
+}
+
 // 16. POST /api/v1/backtest/cancel/{job_id}
 pub async fn cancel_backtest(
     State(state): State<AppState>,
@@ -802,6 +813,16 @@ pub async fn put_settings(
     if next_cfg.active_s1_profile_id != cur_cfg.active_s1_profile_id {
         if let Some(pid) = next_cfg
             .active_s1_profile_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let _ = state.profiles.load_and_verify(pid).await?;
+        }
+    }
+    // Validate active_s2_profile_id if changed
+    if next_cfg.active_s2_profile_id != cur_cfg.active_s2_profile_id {
+        if let Some(pid) = next_cfg
+            .active_s2_profile_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
         {

@@ -56,6 +56,9 @@ export interface BacktestConfigSidebarProps {
   strategiesError: boolean;
   advancedOpen: boolean;
   strategyParamsOpen: boolean;
+  unlockedParams: string[];
+  onToggleParamLock: (key: string) => void;
+  onApplyLockPreset: (preset: "core" | "all" | "none") => void;
   onRetryStrategies: () => void;
   onCollapse: () => void;
   onSubmit: (e?: React.BaseSyntheticEvent) => Promise<void>;
@@ -96,6 +99,9 @@ export function BacktestConfigSidebar({
   strategiesError,
   advancedOpen,
   strategyParamsOpen,
+  unlockedParams,
+  onToggleParamLock,
+  onApplyLockPreset,
   onRetryStrategies,
   onCollapse,
   onSubmit,
@@ -415,6 +421,9 @@ export function BacktestConfigSidebar({
             isRunning={isRunning}
             riskOpen={advancedOpen}
             strategyOpen={strategyParamsOpen}
+            unlockedParams={unlockedParams}
+            onToggleParamLock={onToggleParamLock}
+            onApplyLockPreset={onApplyLockPreset}
             onToggleRisk={onToggleRisk}
             onToggleStrategy={onToggleStrategy}
             onResetRisk={onResetRisk}

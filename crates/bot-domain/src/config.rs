@@ -637,6 +637,8 @@ pub struct BotConfig {
     pub include_watchlist_in_scan: bool,
     pub s1_pool: Vec<String>,
     pub active_s1_profile_id: Option<String>,
+    #[serde(default)]
+    pub active_s2_profile_id: Option<String>,
     pub poll_interval_sec: u64,
     pub notify_on_fill: bool,
     pub notify_on_stop_loss: bool,
@@ -675,6 +677,7 @@ impl Default for BotConfig {
             include_watchlist_in_scan: true,
             s1_pool: DEFAULT_S1_POOL.iter().map(|s| (*s).to_string()).collect(),
             active_s1_profile_id: None,
+            active_s2_profile_id: None,
             poll_interval_sec: 30,
             notify_on_fill: true,
             notify_on_stop_loss: true,
